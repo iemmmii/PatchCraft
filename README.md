@@ -41,13 +41,14 @@ PatchCraft/
 │       ├── eval/                   # AblationEvalRunner, HoldoutPatchVerifier, live DeepSeek bench & SWE-bench adapter
 │       ├── guards/                 # DoomLoopDetector
 │       ├── mcp/                    # Real JSON-RPC 2.0 Stdio/HTTP MCP Client, PatchCraftMcpServer & ToolSearchRegistry
-│       ├── policy/                 # CommandPolicyGuard & ApprovalRequired
+│       ├── memory/                 # BM25 cross-task EpisodicMemoryStore & trajectory lesson distillation
+│       ├── policy/                 # Hardened CommandPolicyGuard (obfuscation & secret-exfil defense) & ApprovalRequired
 │       ├── sinks/                  # EventSink, JsonlEventSink & RedisStreamEventSink
 │       ├── subagent/               # Read-only ExplorationSubagentRunner
 │       ├── tools/                  # StructuredFileEditor (unique match + rollback + diagnostics)
 │       └── worker/                 # Stateless PatchCraftRedisWorker
 ├── Dockerfile                      # Production Python 3.12-slim distributed worker image
-└── tests/patchcraft/               # 44 deterministic unit, Tree-sitter AST/Diagnostics, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
+└── tests/patchcraft/               # 46 deterministic unit, Tree-sitter AST/Diagnostics, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
 ```
 
 ---

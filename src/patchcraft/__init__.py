@@ -89,6 +89,7 @@ from patchcraft.mcp import (
     ToolSearchHit,
     ToolSearchRegistry,
 )
+from patchcraft.memory import EpisodicMemoryStore, RepairLesson
 from patchcraft.policy import ApprovalRequired, CommandPolicyGuard, PolicyEvaluation, PolicyVerdict
 from patchcraft.sinks import (
     CompositeEventSink,
@@ -131,6 +132,7 @@ __all__ = [
     "DoomLoopDetector",
     "DoomLoopTrigger",
     "EditResult",
+    "EpisodicMemoryStore",
     "EvalTask",
     "EventSink",
     "EventType",
@@ -169,6 +171,7 @@ __all__ = [
     "ProfileEvalSummary",
     "ReadOnlyEnvironmentWrapper",
     "RedisStreamEventSink",
+    "RepairLesson",
     "RepoMapConfig",
     "RepoMapGenerator",
     "RunMetrics",

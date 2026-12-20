@@ -29,6 +29,7 @@ from patchcraft.contracts.events import AgentEvent, EventType
 from patchcraft.guards.doom_loop import DoomLoopConfig, DoomLoopDetector
 from patchcraft.guards.submission import SubmissionGuard, SubmissionGuardConfig
 from patchcraft.mcp.tool_search import ToolSearchRegistry, parse_mcp_call_command, parse_tool_search_command
+from patchcraft.memory.episodic import EpisodicMemoryStore, RepairLesson
 from patchcraft.policy.guard import ApprovalRequired, CommandPolicyGuard, PolicyVerdict
 from patchcraft.sinks.base import EventSink, NullEventSink
 from patchcraft.subagent.explorer import (
@@ -65,6 +66,9 @@ class PatchCraftAgentConfig(AgentConfig):
     subagent: ExplorationSubagentConfig = Field(default_factory=ExplorationSubagentConfig)
     enable_mcp_tool_search: bool = True
     workspace_root_for_editor: str | None = None
+    enable_episodic_memory: bool = False
+    memory_top_k: int = 3
+    memory_repo_name: str = ""
 
 
 class PatchCraftAgent(DefaultAgent):
@@ -93,6 +97,7 @@ class PatchCraftAgent(DefaultAgent):
         sandbox_writer: Callable[[str, str], None] | None = None,
         subagent_model: Model | None = None,
         tool_registry: ToolSearchRegistry | None = None,
+        memory_store: EpisodicMemoryStore | None = None,
         config_class: type = PatchCraftAgentConfig,
         **kwargs: Any,
     ) -> None:
@@ -106,6 +111,9 @@ class PatchCraftAgent(DefaultAgent):
         self.doom_loop_detector = DoomLoopDetector(self.config.doom_loop)
         self.repo_map_generator = RepoMapGenerator(self.config.repo_map)
         self.tool_registry: ToolSearchRegistry | None = tool_registry
+        self.memory_store: EpisodicMemoryStore | None = memory_store
+        self._current_task_text: str = ""
+        self._executed_commands: list[str] = []
         editor_root = self.config.workspace_root_for_editor or self.config.repo_root_for_map
         self.file_editor: StructuredFileEditor | None = (
             StructuredFileEditor(editor_root) if editor_root else None
@@ -547,6 +555,7 @@ class PatchCraftAgent(DefaultAgent):
                 )
 
             try:
+                self._executed_commands.append(command)
                 raw_result = self.env.execute(action)
             except Submitted:
                 if (
@@ -636,6 +645,21 @@ class PatchCraftAgent(DefaultAgent):
                     exit_status = exit_extra.get("exit_status", "")
                     if exit_status == "Submitted":
                         self.save_checkpoint(status=TaskStatus.COMPLETED)
+                        if self.config.enable_episodic_memory and self.memory_store is not None:
+                            verify_cmds = [
+                                c for c in self._executed_commands
+                                if any(k in c for k in ("pytest", "mvn", "unittest", "go test", "npm test"))
+                            ]
+                            self.memory_store.append(
+                                RepairLesson(
+                                    repo_name=self.config.memory_repo_name,
+                                    task_summary=self._current_task_text[:200] or self.task_id,
+                                    error_signatures=list(self.recent_error_signatures[-5:]),
+                                    fix_summary=str(exit_extra.get("submission", ""))[:240],
+                                    verify_commands=verify_cmds[-3:],
+                                    success=True,
+                                )
+                            )
                         self.emit_event(
                             EventType.TASK_FINISHED,
                             {
@@ -658,10 +682,21 @@ class PatchCraftAgent(DefaultAgent):
             self.event_sink.flush()
 
     def run(self, task: str = "", **kwargs: Any) -> dict:
-        """Start a fresh run, optionally injecting a static RepoMap into the initial task prefix."""
+        """Start a fresh run, optionally injecting a static RepoMap and Episodic Memory into the initial task prefix."""
+        self._current_task_text = task
+        self._executed_commands = []
         repo_map_text = ""
         if self.config.enable_repo_map and self.config.repo_root_for_map:
             repo_map_text = self.repo_map_generator.render(self.config.repo_root_for_map, query_text=task)
+
+        episodic_memory_text = ""
+        if self.config.enable_episodic_memory and self.memory_store is not None:
+            recalled = self.memory_store.retrieve(
+                task,
+                repo_name=self.config.memory_repo_name,
+                top_k=self.config.memory_top_k,
+            )
+            episodic_memory_text = self.memory_store.render_memory_block(recalled)
 
         mcp_catalog_text = ""
         if (
@@ -674,6 +709,7 @@ class PatchCraftAgent(DefaultAgent):
         self.extra_template_vars |= {
             "task": task,
             "repo_map": repo_map_text,
+            "episodic_memory": episodic_memory_text,
             "mcp_tool_catalog": mcp_catalog_text,
             **kwargs,
         }
@@ -681,6 +717,8 @@ class PatchCraftAgent(DefaultAgent):
         user_content = self._render_template(self.config.instance_template)
         if repo_map_text and "<repo_map>" not in user_content:
             user_content = f"{user_content}\n\n{repo_map_text}"
+        if episodic_memory_text and "<episodic_memory>" not in user_content:
+            user_content = f"{user_content}\n\n{episodic_memory_text}"
         if mcp_catalog_text and "<mcp_tool_catalog>" not in user_content:
             user_content = f"{user_content}\n\n{mcp_catalog_text}"
 

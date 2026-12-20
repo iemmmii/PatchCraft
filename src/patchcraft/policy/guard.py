@@ -47,19 +47,46 @@ class ApprovalRequired(InterruptAgentFlow):
 
 
 class CommandPolicyGuard:
-    """Evaluates shell commands against deny rules, approval rules, and protected paths."""
+    """Evaluates shell commands against deny rules, approval rules, secret-exfiltration guards, and protected paths."""
 
-    def __init__(self, config: PolicyConfig | None = None) -> None:
+    _BUILTIN_SECRET_EXFIL_PATTERNS: tuple[tuple[str, str], ...] = (
+        ("secret_file_read", r"\b(cat|head|tail|less|more|sed|awk|type|Get-Content)\b[^\n;|&]*(?:^|[\s/\\])(\.env|id_ed25519|id_rsa)\b"),
+        ("env_secret_dump", r"\b(printenv|env|set)\b[^\n]*?(API_KEY|SECRET|TOKEN|PASSWORD)"),
+        ("remote_pipe_exec", r"\b(curl|wget)\b[^\n]*\|\s*(ba)?sh\b"),
+    )
+
+    def __init__(self, config: PolicyConfig | None = None, *, block_secret_exfiltration: bool = True) -> None:
         self.config = config or PolicyConfig()
+        self.block_secret_exfiltration = block_secret_exfiltration
         self._deny_regexes = [(pat, re.compile(pat, re.IGNORECASE)) for pat in self.config.deny_patterns]
         self._approval_regexes = [
             (pat, re.compile(pat, re.IGNORECASE)) for pat in self.config.require_approval_patterns
         ]
+        self._secret_regexes = [
+            (name, re.compile(pat, re.IGNORECASE)) for name, pat in self._BUILTIN_SECRET_EXFIL_PATTERNS
+        ]
         self._protected_paths = list(self.config.protected_paths)
 
+    @staticmethod
+    def _normalize_command(command: str) -> str:
+        # Collapse shell line continuations (`\` + newline) and repeated spaces to prevent trivial bypasses
+        joined = re.sub(r"\\\r?\n", " ", command)
+        return re.sub(r"[ \t]+", " ", joined).strip()
+
     def evaluate(self, command: str) -> PolicyEvaluation:
+        normalized = self._normalize_command(command)
+
+        if self.block_secret_exfiltration:
+            for name, regex in self._secret_regexes:
+                if regex.search(normalized):
+                    return PolicyEvaluation(
+                        verdict=PolicyVerdict.DENY,
+                        reason=f"Command blocked by built-in security guard ({name})",
+                        matched_rule=name,
+                    )
+
         for pattern, regex in self._deny_regexes:
-            if regex.search(command):
+            if regex.search(normalized):
                 return PolicyEvaluation(
                     verdict=PolicyVerdict.DENY,
                     reason=f"Command matches forbidden pattern: '{pattern}'",
@@ -67,7 +94,7 @@ class CommandPolicyGuard:
                 )
 
         for pattern, regex in self._approval_regexes:
-            if regex.search(command):
+            if regex.search(normalized):
                 return PolicyEvaluation(
                     verdict=PolicyVerdict.REQUIRE_APPROVAL,
                     reason=f"Command matches approval-required pattern: '{pattern}'",
@@ -75,7 +102,7 @@ class CommandPolicyGuard:
                 )
 
         for protected_path in self._protected_paths:
-            if protected_path and protected_path in command:
+            if protected_path and protected_path in normalized:
                 return PolicyEvaluation(
                     verdict=PolicyVerdict.REQUIRE_APPROVAL,
                     reason=f"Command touches protected path: '{protected_path}'",
