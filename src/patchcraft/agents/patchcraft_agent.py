@@ -307,6 +307,15 @@ class PatchCraftAgent(DefaultAgent):
                 payload = json.loads(stripped_cmd.removeprefix("patchcraft-edit ").strip())
                 res = self.file_editor.str_replace(payload["path"], payload["old_str"], payload["new_str"])
                 return {"output": res.message, "returncode": 0 if res.ok else 1, "exception_info": ""}
+            if stripped_cmd.startswith("patchcraft-apply-batch "):
+                raw_batch = stripped_cmd.removeprefix("patchcraft-apply-batch ").strip()
+                parsed = json.loads(raw_batch)
+                edits = parsed.get("edits", []) if isinstance(parsed, dict) else parsed
+                fail_on_syntax = bool(parsed.get("fail_on_syntax_error", True)) if isinstance(parsed, dict) else True
+                batch_res = self.file_editor.apply_batch(edits, fail_on_syntax_error=fail_on_syntax)
+                return {"output": batch_res.message, "returncode": 0 if batch_res.ok else 1, "exception_info": ""}
+            if stripped_cmd == "patchcraft-diff":
+                return {"output": self.file_editor.diff_summary(), "returncode": 0, "exception_info": ""}
             if stripped_cmd.startswith("patchcraft-rollback "):
                 backup_id = stripped_cmd.removeprefix("patchcraft-rollback ").strip()
                 res = self.file_editor.rollback(backup_id)
@@ -479,8 +488,12 @@ class PatchCraftAgent(DefaultAgent):
                 outputs.append(todo_out)
                 continue
 
-            # Stage 1 M4: Intercept StructuredFileEditor virtual commands (patchcraft-view / edit / rollback)
-            if self.file_editor is not None and command.strip().startswith(("patchcraft-view ", "patchcraft-edit ", "patchcraft-rollback ")):
+            # Stage 1 M4: Intercept StructuredFileEditor virtual commands (patchcraft-view / edit / apply-batch / diff / rollback)
+            stripped_ed = command.strip()
+            if self.file_editor is not None and (
+                stripped_ed == "patchcraft-diff"
+                or stripped_ed.startswith(("patchcraft-view ", "patchcraft-edit ", "patchcraft-apply-batch ", "patchcraft-rollback "))
+            ):
                 ed_eval = self.policy_guard.evaluate(command)
                 if ed_eval.verdict == PolicyVerdict.DENY:
                     outputs.append({"output": f"[POLICY DENIED] {ed_eval.reason}", "returncode": 126, "exception_info": "PolicyDenied"})

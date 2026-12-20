@@ -6,7 +6,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from patchcraft.codebase.diagnostics import check_syntax
-from patchcraft.eval.verifier import is_test_path
+from patchcraft.eval.verifier import is_test_path, parse_diff_stats
 
 
 class SubmissionGuardConfig(BaseModel):
@@ -16,6 +16,7 @@ class SubmissionGuardConfig(BaseModel):
     disallow_test_edits: bool = True
     check_python_syntax: bool = True
     require_non_empty_diff: bool = False
+    max_diff_churn_lines: int = Field(default=0, ge=0)
 
 
 class SubmissionVerdict(BaseModel):
@@ -93,6 +94,25 @@ class SubmissionGuard:
                 diags = check_syntax(abs_path)
                 for diag in diags:
                     issues.append(f"Syntax error in {rel}:{diag.line}: {diag.message}")
+
+        if self.config.max_diff_churn_lines > 0 and (self.workspace_root / ".git").exists():
+            diff_proc = subprocess.run(
+                ["git", "diff"],
+                cwd=str(self.workspace_root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if diff_proc.returncode == 0 and diff_proc.stdout.strip():
+                _, added, deleted = parse_diff_stats(diff_proc.stdout)
+                churn = added + deleted
+                if churn > self.config.max_diff_churn_lines:
+                    issues.append(
+                        f"Diff churn ({churn} lines: +{added}/-{deleted}) exceeds max_diff_churn_lines="
+                        f"{self.config.max_diff_churn_lines}. Keep the fix minimal and surgical."
+                    )
 
         return SubmissionVerdict(
             allowed=len(issues) == 0,
