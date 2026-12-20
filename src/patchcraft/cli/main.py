@@ -87,6 +87,24 @@ def worker(
         typer.echo("PatchCraft worker shutting down cleanly.")
 
 
+@app.command(name="find-symbol")
+def find_symbol(
+    path: str = typer.Argument(".", help="Repository root directory"),
+    symbol: str = typer.Argument(..., help="Symbol name or substring to locate"),
+    refs: bool = typer.Option(False, "--refs", help="Also list cross-file references"),
+) -> None:
+    """Search multi-language Tree-sitter symbol definitions (and optional references)."""
+    from patchcraft.codebase import CodebaseSearchIndex
+
+    idx = CodebaseSearchIndex(path)
+    defs = idx.find_definitions(symbol)
+    typer.echo(CodebaseSearchIndex.format_definitions(defs, symbol))
+    if refs:
+        found_refs = idx.find_references(symbol)
+        typer.echo("")
+        typer.echo(CodebaseSearchIndex.format_references(found_refs, symbol))
+
+
 @app.command(name="verify-patch")
 def verify_patch(
     repo: str = typer.Argument(..., help="Target Git repository path"),

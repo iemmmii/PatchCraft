@@ -14,14 +14,18 @@ from patchcraft.codebase.repo_map import (
     extract_java_outline,
     extract_python_outline,
 )
+from patchcraft.codebase.search import CodebaseSearchIndex, ReferenceHit, SymbolHit
 from patchcraft.codebase.treesitter_extractor import extract_with_treesitter, is_treesitter_available
 
 __all__ = [
+    "CodebaseSearchIndex",
     "DiagnosticIssue",
     "FileOutline",
+    "ReferenceHit",
     "RepoMapConfig",
     "RepoMapGenerator",
     "SymbolDef",
+    "SymbolHit",
     "check_python_syntax",
     "check_syntax",
     "check_treesitter_syntax",

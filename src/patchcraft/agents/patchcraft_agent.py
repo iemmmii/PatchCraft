@@ -14,6 +14,7 @@ from minisweagent.exceptions import FormatError, InterruptAgentFlow, Submitted
 
 from patchcraft.checkpoint.store import CheckpointStore
 from patchcraft.codebase.repo_map import RepoMapConfig, RepoMapGenerator
+from patchcraft.codebase.search import CodebaseSearchIndex
 from patchcraft.context.externalizer import ExternalizerConfig, OutputExternalizer, build_sandbox_file_writer
 from patchcraft.contracts.checkpoint import (
     CheckpointState,
@@ -117,6 +118,9 @@ class PatchCraftAgent(DefaultAgent):
         editor_root = self.config.workspace_root_for_editor or self.config.repo_root_for_map
         self.file_editor: StructuredFileEditor | None = (
             StructuredFileEditor(editor_root) if editor_root else None
+        )
+        self.codebase_search: CodebaseSearchIndex | None = (
+            CodebaseSearchIndex(editor_root) if editor_root else None
         )
         self.submission_guard: SubmissionGuard | None = (
             SubmissionGuard(editor_root, self.config.submission_guard)
@@ -442,6 +446,21 @@ class PatchCraftAgent(DefaultAgent):
                 except Exception as exc:
                     self.emit_event(EventType.TOOL_RESULT, {"tool_name": "mcp_call", "returncode": 1, "error": str(exc)})
                     outputs.append({"output": f"[MCP CALL ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
+                continue
+
+            # Stage 1 M4: Intercept Tree-sitter symbol definition & reference navigation
+            if self.codebase_search is not None and command.strip().startswith(("patchcraft-find-symbol ", "patchcraft-find-refs ")):
+                stripped = command.strip()
+                if stripped.startswith("patchcraft-find-symbol "):
+                    q = stripped.removeprefix("patchcraft-find-symbol ").strip().strip("'\"")
+                    hits = self.codebase_search.find_definitions(q)
+                    self.emit_event(EventType.TOOL_CALL, {"tool_name": "find_symbol", "query": q, "hits": len(hits)})
+                    outputs.append({"output": CodebaseSearchIndex.format_definitions(hits, q), "returncode": 0, "exception_info": ""})
+                else:
+                    sym = stripped.removeprefix("patchcraft-find-refs ").strip().strip("'\"")
+                    refs = self.codebase_search.find_references(sym)
+                    self.emit_event(EventType.TOOL_CALL, {"tool_name": "find_refs", "symbol": sym, "hits": len(refs)})
+                    outputs.append({"output": CodebaseSearchIndex.format_references(refs, sym), "returncode": 0, "exception_info": ""})
                 continue
 
             # Stage 1 M4: Intercept persistent Todo execution planner (`patchcraft-todo set|update|list`)

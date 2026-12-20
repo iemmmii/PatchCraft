@@ -12,11 +12,14 @@ from patchcraft.agents import (
 )
 from patchcraft.checkpoint import CheckpointStore, HttpCheckpointStore, LocalFileCheckpointStore
 from patchcraft.codebase import (
+    CodebaseSearchIndex,
     DiagnosticIssue,
     FileOutline,
+    ReferenceHit,
     RepoMapConfig,
     RepoMapGenerator,
     SymbolDef,
+    SymbolHit,
     check_python_syntax,
     check_syntax,
     extract_go_outline,
@@ -122,6 +125,7 @@ __all__ = [
     "CandidateStrategy",
     "CheckpointState",
     "CheckpointStore",
+    "CodebaseSearchIndex",
     "CommandPolicyGuard",
     "CommandType",
     "CompositeEventSink",
@@ -171,6 +175,7 @@ __all__ = [
     "ProfileEvalSummary",
     "ReadOnlyEnvironmentWrapper",
     "RedisStreamEventSink",
+    "ReferenceHit",
     "RepairLesson",
     "RepoMapConfig",
     "RepoMapGenerator",
@@ -182,6 +187,7 @@ __all__ = [
     "SubmissionGuardConfig",
     "SubmissionVerdict",
     "SymbolDef",
+    "SymbolHit",
     "TaskCommand",
     "TaskEvalResult",
     "TaskStatus",
