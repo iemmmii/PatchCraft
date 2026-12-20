@@ -2,7 +2,14 @@ import os as _os
 
 _os.environ.setdefault("MSWEA_SILENT_STARTUP", "1")
 
-from patchcraft.agents import PatchCraftAgent, PatchCraftAgentConfig
+from patchcraft.agents import (
+    BestOfNResult,
+    BestOfNSolver,
+    CandidateOutcome,
+    CandidateStrategy,
+    PatchCraftAgent,
+    PatchCraftAgentConfig,
+)
 from patchcraft.checkpoint import CheckpointStore, HttpCheckpointStore, LocalFileCheckpointStore
 from patchcraft.codebase import (
     DiagnosticIssue,
@@ -55,6 +62,8 @@ from patchcraft.eval import (
     AblationEvalRunner,
     AblationProfile,
     EvalTask,
+    HoldoutPatchVerifier,
+    PatchVerificationResult,
     ProfileEvalSummary,
     TaskEvalResult,
     render_ablation_markdown,
@@ -97,6 +106,10 @@ __all__ = [
     "ApprovalRequired",
     "AttachableDockerConfig",
     "AttachableDockerEnvironment",
+    "BestOfNResult",
+    "BestOfNSolver",
+    "CandidateOutcome",
+    "CandidateStrategy",
     "CheckpointState",
     "CheckpointStore",
     "CommandPolicyGuard",
@@ -121,6 +134,7 @@ __all__ = [
     "GitWorktreeManager",
     "HierarchicalContextConfig",
     "HierarchicalContextManager",
+    "HoldoutPatchVerifier",
     "HttpCheckpointStore",
     "HttpMcpClient",
     "InMemoryEventSink",
@@ -138,6 +152,7 @@ __all__ = [
     "PatchCraftAgentConfig",
     "PatchCraftMcpServer",
     "PatchCraftRedisWorker",
+    "PatchVerificationResult",
     "PendingApproval",
     "PolicyConfig",
     "PolicyEvaluation",

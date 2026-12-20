@@ -77,6 +77,30 @@ def worker(
         typer.echo("PatchCraft worker shutting down cleanly.")
 
 
+@app.command(name="verify-patch")
+def verify_patch(
+    repo: str = typer.Argument(..., help="Target Git repository path"),
+    patch_file: str = typer.Argument(..., help="Unified diff patch file to verify in an isolated worktree"),
+    cmd: str = typer.Option("python -m pytest -q", "--cmd", "-c", help="Verification test command"),
+    allow_test_edits: bool = typer.Option(False, "--allow-test-edits", help="Allow edits to test files"),
+) -> None:
+    """Verify a unified diff patch against a clean Git worktree with SWE-bench-style anti-tampering checks."""
+    from pathlib import Path
+
+    from patchcraft.eval import HoldoutPatchVerifier
+
+    patch_text = Path(patch_file).read_text(encoding="utf-8")
+    res = HoldoutPatchVerifier().verify(
+        repo,
+        patch_text,
+        verify_command=cmd,
+        disallow_test_edits=not allow_test_edits,
+    )
+    typer.echo(res.model_dump_json(indent=2))
+    if not res.resolved:
+        raise typer.Exit(code=1)
+
+
 @app.command(name="mcp-server")
 def mcp_server(
     repo: str = typer.Option(".", "--repo", "-r", help="Repository root directory to expose via MCP JSON-RPC 2.0"),

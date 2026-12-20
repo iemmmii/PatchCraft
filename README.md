@@ -18,7 +18,7 @@ It is designed as **Project 1 (Python Agent Execution Kernel)** of a dual-projec
 | **Codebase Awareness & Guardrails** | `codebase/repo_map.py`, `codebase/treesitter_extractor.py`, `guards/doom_loop.py` | Aider-inspired PageRank structural `<repo_map>` powered by real **Tree-sitter AST** (**Python, Java, TypeScript/TSX**) + **Go** extractor with graceful fallback & Issue-mention boost; `DoomLoopDetector` catching repeated commands, `A-B-A-B` oscillations, and normalized error loops. |
 | **Subagent & Real MCP JSON-RPC 2.0** | `subagent/explorer.py`, `mcp/tool_search.py`, `mcp/jsonrpc_client.py`, `mcp/stdio_server.py` | Read-only isolated exploration subagents (sync & parallel); real **JSON-RPC 2.0 MCP Client & Server** (`StdioMcpClient` / `HttpMcpClient` / `PatchCraftMcpServer`) + BM25 `ToolSearchRegistry` progressive schema disclosure wired directly into `PatchCraftAgent`. |
 | **Safe Editing & Diagnostics** | `tools/editor.py`, `codebase/diagnostics.py` | Unique-match `StructuredFileEditor` with workspace escape protection, pre-edit `.patchcraft_backups/` rollback, and instant Python/Java syntax diagnostics. |
-| **Ablation & SWE-bench Harness** | `eval/runner.py`, `eval/swebench_adapter.py` | Built-in `v0_baseline -> v3_full` ablation runner + HuggingFace `SWE-bench_Lite` / `Multi-SWE-bench` stratified loader & official `preds.json` exporter. |
+| **Ablation, Holdout Verifier & Best-of-N** | `eval/runner.py`, `eval/verifier.py`, `agents/best_of_n.py`, `eval/swebench_adapter.py` | Built-in `v0_baseline -> v3_full` ablation runner, SWE-bench-style `HoldoutPatchVerifier` (anti-test-tampering + isolated worktree holdout test patch verification), and Test-Time Scaling parallel `BestOfNSolver` ranking verified minimal-churn winners across concurrent worktrees. |
 
 ---
 
@@ -30,15 +30,15 @@ PatchCraft/
 ├── src/
 │   ├── minisweagent/               # Upstream mini-swe-agent v3.1.0 (pure Baseline v0)
 │   └── patchcraft/                 # PatchCraft engineering engine
-│       ├── agents/                 # PatchCraftAgent (cloud hooks + ablation switches)
+│       ├── agents/                 # PatchCraftAgent (cloud hooks + ablation switches) & parallel BestOfNSolver
 │       ├── checkpoint/             # Atomic CheckpointStore
-│       ├── cli/                    # `patchcraft` Typer CLI (repomap, worker, mcp-server, version) & DeepSeek smoke runner
+│       ├── cli/                    # `patchcraft` Typer CLI (repomap, verify-patch, worker, mcp-server, version)
 │       ├── codebase/               # Tree-sitter Python/Java/TS + Go PageRank RepoMap & diagnostics
 │       ├── config/                 # DeepSeek YAML configuration
 │       ├── context/                # OutputExternalizer & HierarchicalContextManager
 │       ├── contracts/              # Pydantic v2 models validated against contracts/*.schema.json
 │       ├── environments/           # AttachableDockerEnvironment, LocalWorkspaceEnvironment & GitWorktreeManager
-│       ├── eval/                   # AblationEvalRunner, live DeepSeek bench & SWE-bench adapter
+│       ├── eval/                   # AblationEvalRunner, HoldoutPatchVerifier, live DeepSeek bench & SWE-bench adapter
 │       ├── guards/                 # DoomLoopDetector
 │       ├── mcp/                    # Real JSON-RPC 2.0 Stdio/HTTP MCP Client, PatchCraftMcpServer & ToolSearchRegistry
 │       ├── policy/                 # CommandPolicyGuard & ApprovalRequired
@@ -47,7 +47,7 @@ PatchCraft/
 │       ├── tools/                  # StructuredFileEditor (unique match + rollback + diagnostics)
 │       └── worker/                 # Stateless PatchCraftRedisWorker
 ├── Dockerfile                      # Production Python 3.12-slim distributed worker image
-└── tests/patchcraft/               # 35 deterministic unit, Tree-sitter, Worktree, MCP JSON-RPC & contract tests
+└── tests/patchcraft/               # 37 deterministic unit, Tree-sitter, Worktree, Best-of-N, MCP JSON-RPC & contract tests
 ```
 
 ---

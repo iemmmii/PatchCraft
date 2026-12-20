@@ -3,10 +3,23 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+
+_REPO_LOCKS_GUARD = threading.Lock()
+_REPO_LOCKS: dict[Path, threading.Lock] = {}
+
+
+def _lock_for_repo(repo_root: Path) -> threading.Lock:
+    with _REPO_LOCKS_GUARD:
+        lock = _REPO_LOCKS.get(repo_root)
+        if lock is None:
+            lock = threading.Lock()
+            _REPO_LOCKS[repo_root] = lock
+        return lock
 
 
 @dataclass(frozen=True)
@@ -49,10 +62,10 @@ class GitWorktreeManager:
     def create_worktree(self, task_id: str, *, base_ref: str = "HEAD") -> WorktreeSession:
         self.worktree_base_dir.mkdir(parents=True, exist_ok=True)
         wt_path = (self.worktree_base_dir / self._sanitize_task_id(task_id)).resolve()
-        if wt_path.exists():
-            self.cleanup_worktree(wt_path)
-
-        self._run_git(["worktree", "add", "--detach", str(wt_path), base_ref])
+        with _lock_for_repo(self.repo_root):
+            if wt_path.exists():
+                self._cleanup_unlocked(wt_path)
+            self._run_git(["worktree", "add", "--detach", str(wt_path), base_ref])
         return WorktreeSession(
             task_id=task_id,
             repo_root=self.repo_root,
@@ -84,12 +97,16 @@ class GitWorktreeManager:
         diff_res = self._run_git(["diff", "HEAD"], cwd=wt)
         return diff_res.stdout
 
-    def cleanup_worktree(self, worktree_path: Path | str) -> None:
-        wt = Path(worktree_path).resolve()
+    def _cleanup_unlocked(self, wt: Path) -> None:
         self._run_git(["worktree", "remove", "--force", str(wt)], check=False)
         if wt.exists():
             shutil.rmtree(wt, ignore_errors=True)
         self._run_git(["worktree", "prune"], check=False)
+
+    def cleanup_worktree(self, worktree_path: Path | str) -> None:
+        wt = Path(worktree_path).resolve()
+        with _lock_for_repo(self.repo_root):
+            self._cleanup_unlocked(wt)
 
     @contextmanager
     def session(self, task_id: str, *, base_ref: str = "HEAD") -> Iterator[WorktreeSession]:
