@@ -77,5 +77,6 @@ class CheckpointState(BaseModel):
     todo_items: list[TodoItem] = Field(default_factory=list)
     externalized_outputs: dict[str, ExternalizedOutputRef] = Field(default_factory=dict)
     recent_error_signatures: list[str] = Field(default_factory=list)
+    context_state: dict[str, Any] = Field(default_factory=dict)
     pending_approval: PendingApproval | None = None
     metrics: RunMetrics = Field(default_factory=RunMetrics)

@@ -195,6 +195,25 @@ class HierarchicalContextManager:
             )
         return new_view
 
+    def export_state(self) -> dict[str, Any]:
+        """Export pure-JSON compaction cursor and summary state for CheckpointState persistence."""
+        return {
+            "tail_start": self.tail_start,
+            "n_compactions": self.n_compactions,
+            "total_tokens_saved": self.total_tokens_saved,
+            "summary_message": self.summary_message,
+        }
+
+    def restore_state(self, state: dict[str, Any]) -> None:
+        """Restore compaction cursor and summary state after stateless worker checkpoint resume."""
+        if not state:
+            return
+        self.tail_start = int(state.get("tail_start", self.config.preserve_prefix_count))
+        self.n_compactions = int(state.get("n_compactions", 0))
+        self.total_tokens_saved = int(state.get("total_tokens_saved", 0))
+        summary = state.get("summary_message")
+        self.summary_message = dict(summary) if isinstance(summary, dict) else None
+
     def serialize(self) -> dict[str, Any]:
         return {
             "info": {

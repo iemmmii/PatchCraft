@@ -86,6 +86,11 @@
       "type": "array",
       "items": { "type": "string" }
     },
+    "context_state": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Serialized context-manager cursor and hierarchical summary state for lossless checkpoint resume."
+    },
     "pending_approval": {
       "type": ["object", "null"],
       "properties": {

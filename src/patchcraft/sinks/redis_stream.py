@@ -15,11 +15,13 @@ class RedisStreamEventSink:
         stream_prefix: str = "agent:events",
         unified_stream_key: str | None = "agent:events",
         maxlen: int = 10_000,
+        owns_client: bool = False,
     ) -> None:
         self._redis = redis_client
         self._stream_prefix = stream_prefix.rstrip(":")
         self._unified_stream_key = unified_stream_key
         self._maxlen = maxlen
+        self._owns_client = owns_client
 
     @classmethod
     def from_url(
@@ -38,6 +40,7 @@ class RedisStreamEventSink:
             stream_prefix=stream_prefix,
             unified_stream_key=unified_stream_key,
             maxlen=maxlen,
+            owns_client=True,
         )
 
     def stream_key(self, task_id: str) -> str:
@@ -68,6 +71,8 @@ class RedisStreamEventSink:
         return None
 
     def close(self) -> None:
+        if not self._owns_client:
+            return
         close_fn = getattr(self._redis, "close", None)
         if callable(close_fn):
             close_fn()

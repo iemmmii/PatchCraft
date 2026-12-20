@@ -152,6 +152,7 @@ class PatchCraftRedisWorker:
             raise
         finally:
             sink.flush()
+            sink.close()
             cleanup = getattr(env, "cleanup", None)
             if callable(cleanup):
                 cleanup()

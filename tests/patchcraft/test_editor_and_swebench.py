@@ -90,3 +90,97 @@ def test_swebench_adapter_loads_stratifies_and_exports_preds(tmp_path: Path) -> 
     exported = json.loads(preds_path.read_text(encoding="utf-8"))
     assert exported[0]["instance_id"] == "psf__requests-1"
     assert exported[0]["model_name_or_path"] == "patchcraft-v3-deepseek"
+
+
+def test_patchcraft_agent_wires_structured_editor_and_restores_hierarchical_context(tmp_path: Path) -> None:
+    from minisweagent.exceptions import Submitted
+    from minisweagent.models.test_models import DeterministicModel, make_output
+
+    from patchcraft import (
+        HierarchicalContextManager,
+        LocalFileCheckpointStore,
+        PatchCraftAgent,
+        RedisStreamEventSink,
+    )
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("def greet():\n    return 'old'\n", encoding="utf-8")
+
+    class StubEnv:
+        config = {}
+
+        def execute(self, action, cwd=""):
+            cmd = str(action.get("command", ""))
+            if cmd == "submit:ok":
+                raise Submitted({"role": "exit", "content": "ok", "extra": {"exit_status": "Submitted", "submission": "ok"}})
+            return {"output": "ok", "returncode": 0, "exception_info": ""}
+
+        def get_template_vars(self, **kwargs):
+            return kwargs
+
+        def serialize(self):
+            return {}
+
+    edit_payload = json.dumps({"path": "app.py", "old_str": "return 'old'", "new_str": "return 'new'"})
+    store = LocalFileCheckpointStore(tmp_path / "ckpts")
+
+    # 1. Verify StructuredFileEditor virtual commands execute through PatchCraftAgent
+    agent = PatchCraftAgent(
+        model=DeterministicModel(
+            outputs=[
+                make_output("View file", [{"command": "patchcraft-view app.py 1 10"}], cost=0.05),
+                make_output("Edit file", [{"command": f"patchcraft-edit {edit_payload}"}], cost=0.05),
+                make_output("Done", [{"command": "submit:ok"}], cost=0.05),
+            ]
+        ),
+        env=StubEnv(),
+        checkpoint_store=store,
+        task_id="task_editor_hook",
+        workspace_root_for_editor=str(repo),
+        system_template="sys",
+        instance_template="{{ task }}",
+        context={"context_class": "patchcraft.context.hierarchical.HierarchicalContextManager", "token_threshold": 99999},
+    )
+    res = agent.run("Update greet")
+    assert res["exit_status"] == "Submitted"
+    assert "return 'new'" in (repo / "app.py").read_text(encoding="utf-8")
+
+    # 2. Verify HierarchicalContextManager state survives CheckpointState save -> restore on new worker
+    assert isinstance(agent.context, HierarchicalContextManager)
+    agent.context.tail_start = 4
+    agent.context.n_compactions = 2
+    agent.context.summary_message = {"role": "user", "content": "[Hierarchical Context Summary #2]\npreserved memory"}
+    ckpt = agent.save_checkpoint()
+
+    restored = PatchCraftAgent(
+        model=DeterministicModel(outputs=[make_output("Done", [{"command": "submit:ok"}], cost=0.05)]),
+        env=StubEnv(),
+        checkpoint_store=store,
+        task_id="task_editor_hook",
+        system_template="sys",
+        instance_template="{{ task }}",
+        context={"context_class": "patchcraft.context.hierarchical.HierarchicalContextManager", "token_threshold": 99999},
+    )
+    restored.resume_from_checkpoint(ckpt.checkpoint_id)
+    assert isinstance(restored.context, HierarchicalContextManager)
+    assert restored.context.tail_start == 4
+    assert restored.context.n_compactions == 2
+    assert restored.context.summary_message is not None
+    assert "preserved memory" in restored.context.summary_message["content"]
+
+    # 3. Verify RedisStreamEventSink does NOT close injected shared client
+    class SharedRedis:
+        closed = False
+
+        def xadd(self, *args, **kwargs):
+            return "1-0"
+
+        def close(self):
+            self.closed = True
+
+    shared = SharedRedis()
+    sink = RedisStreamEventSink(shared)
+    sink.close()
+    assert shared.closed is False
+

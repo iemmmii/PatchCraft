@@ -34,6 +34,7 @@ from patchcraft.subagent.explorer import (
     ExplorationSubagentRunner,
     parse_explore_command,
 )
+from patchcraft.tools.editor import StructuredFileEditor
 
 
 class PatchCraftAgentConfig(AgentConfig):
@@ -55,10 +56,11 @@ class PatchCraftAgentConfig(AgentConfig):
     repo_root_for_map: str | None = None
     repo_map: RepoMapConfig = Field(default_factory=RepoMapConfig)
 
-    # Stage 1 M4: Subagent & MCP dynamic tool discovery switches
+    # Stage 1 M4: Subagent, MCP dynamic tool discovery & structured file editor switches
     enable_subagent: bool = True
     subagent: ExplorationSubagentConfig = Field(default_factory=ExplorationSubagentConfig)
     enable_mcp_tool_search: bool = True
+    workspace_root_for_editor: str | None = None
 
 
 class PatchCraftAgent(DefaultAgent):
@@ -100,6 +102,10 @@ class PatchCraftAgent(DefaultAgent):
         self.doom_loop_detector = DoomLoopDetector(self.config.doom_loop)
         self.repo_map_generator = RepoMapGenerator(self.config.repo_map)
         self.tool_registry: ToolSearchRegistry | None = tool_registry
+        editor_root = self.config.workspace_root_for_editor or self.config.repo_root_for_map
+        self.file_editor: StructuredFileEditor | None = (
+            StructuredFileEditor(editor_root) if editor_root else None
+        )
         self.subagent_runner = ExplorationSubagentRunner(
             model=subagent_model or model,
             env=env,
@@ -144,6 +150,10 @@ class PatchCraftAgent(DefaultAgent):
         """Capture a 100% JSON-serializable snapshot of current agent state."""
         checkpoint_id = f"ckpt_{self.n_calls:04d}_{uuid.uuid4().hex[:8]}"
         self.metrics.cost_usd = float(self.cost)
+        context_state: dict[str, Any] = {}
+        export_ctx = getattr(self.context, "export_state", None)
+        if callable(export_ctx):
+            context_state = export_ctx()
         return CheckpointState(
             task_id=self.task_id,
             checkpoint_id=checkpoint_id,
@@ -155,6 +165,7 @@ class PatchCraftAgent(DefaultAgent):
             todo_items=list(self.todo_items),
             externalized_outputs=dict(self.externalized_outputs),
             recent_error_signatures=list(self.recent_error_signatures),
+            context_state=context_state,
             pending_approval=pending_approval,
             metrics=self.metrics.model_copy(deep=True),
         )
@@ -251,6 +262,27 @@ class PatchCraftAgent(DefaultAgent):
 
         return processed
 
+    def _run_structured_editor_command(self, stripped_cmd: str) -> dict[str, Any]:
+        assert self.file_editor is not None
+        try:
+            if stripped_cmd.startswith("patchcraft-view "):
+                parts = stripped_cmd.split()
+                path = parts[1]
+                start = int(parts[2]) if len(parts) > 2 else 1
+                end = int(parts[3]) if len(parts) > 3 else start + 119
+                return {"output": self.file_editor.view_range(path, start, end), "returncode": 0, "exception_info": ""}
+            if stripped_cmd.startswith("patchcraft-edit "):
+                payload = json.loads(stripped_cmd.removeprefix("patchcraft-edit ").strip())
+                res = self.file_editor.str_replace(payload["path"], payload["old_str"], payload["new_str"])
+                return {"output": res.message, "returncode": 0 if res.ok else 1, "exception_info": ""}
+            if stripped_cmd.startswith("patchcraft-rollback "):
+                backup_id = stripped_cmd.removeprefix("patchcraft-rollback ").strip()
+                res = self.file_editor.rollback(backup_id)
+                return {"output": res.message, "returncode": 0 if res.ok else 1, "exception_info": ""}
+            return {"output": f"Unknown editor command: {stripped_cmd}", "returncode": 2, "exception_info": ""}
+        except Exception as exc:
+            return {"output": f"[EDITOR ERROR] {exc}", "returncode": 1, "exception_info": str(exc)}
+
     def query(self) -> dict:
         message = super().query()
         self._update_token_metrics(message)
@@ -323,6 +355,50 @@ class PatchCraftAgent(DefaultAgent):
                         "exception_info": "",
                     }
                 )
+                continue
+
+            # Stage 1 M4: Intercept StructuredFileEditor virtual commands (patchcraft-view / edit / rollback)
+            if self.file_editor is not None and command.strip().startswith(("patchcraft-view ", "patchcraft-edit ", "patchcraft-rollback ")):
+                ed_eval = self.policy_guard.evaluate(command)
+                if ed_eval.verdict == PolicyVerdict.DENY:
+                    outputs.append({"output": f"[POLICY DENIED] {ed_eval.reason}", "returncode": 126, "exception_info": "PolicyDenied"})
+                    continue
+                if ed_eval.verdict == PolicyVerdict.REQUIRE_APPROVAL:
+                    approval_id = f"appr_{uuid.uuid4().hex[:12]}"
+                    pending = PendingApproval(
+                        approval_id=approval_id,
+                        tool_name="structured_editor",
+                        command=command,
+                        risk_reason=ed_eval.reason,
+                        raw_action=dict(action),
+                    )
+                    ckpt = self.save_checkpoint(
+                        status=TaskStatus.WAITING_APPROVAL,
+                        pending_approval=pending,
+                        reserved_trailing_events=2,
+                    )
+                    self.emit_event(
+                        EventType.APPROVAL_REQUIRED,
+                        {
+                            "approval_id": approval_id,
+                            "checkpoint_id": ckpt.checkpoint_id,
+                            "tool_name": "structured_editor",
+                            "command": command,
+                            "risk_reason": ed_eval.reason,
+                        },
+                    )
+                    raise ApprovalRequired(
+                        approval_id=approval_id,
+                        checkpoint_id=ckpt.checkpoint_id,
+                        command=command,
+                        risk_reason=ed_eval.reason,
+                    )
+                editor_output = self._run_structured_editor_command(command.strip())
+                self.emit_event(
+                    EventType.TOOL_RESULT,
+                    {"tool_name": "structured_editor", "returncode": editor_output["returncode"]},
+                )
+                outputs.append(editor_output)
                 continue
 
             evaluation = self.policy_guard.evaluate(command)
@@ -532,6 +608,9 @@ class PatchCraftAgent(DefaultAgent):
         self.externalized_outputs = dict(state.externalized_outputs)
         self.recent_error_signatures = list(state.recent_error_signatures)
         self.doom_loop_detector.restore_error_signatures(self.recent_error_signatures)
+        restore_ctx = getattr(self.context, "restore_state", None)
+        if callable(restore_ctx) and state.context_state:
+            restore_ctx(state.context_state)
         self.metrics = state.metrics.model_copy(deep=True)
 
         self.emit_event(
