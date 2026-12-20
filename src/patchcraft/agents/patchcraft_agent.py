@@ -27,6 +27,7 @@ from patchcraft.contracts.checkpoint import (
 from patchcraft.contracts.command import ApprovalDecision, PolicyConfig
 from patchcraft.contracts.events import AgentEvent, EventType
 from patchcraft.guards.doom_loop import DoomLoopConfig, DoomLoopDetector
+from patchcraft.guards.submission import SubmissionGuard, SubmissionGuardConfig
 from patchcraft.mcp.tool_search import ToolSearchRegistry, parse_mcp_call_command, parse_tool_search_command
 from patchcraft.policy.guard import ApprovalRequired, CommandPolicyGuard, PolicyVerdict
 from patchcraft.sinks.base import EventSink, NullEventSink
@@ -53,6 +54,8 @@ class PatchCraftAgentConfig(AgentConfig):
     # Stage 1 M3: Reliability & Codebase awareness ablation switches
     enable_doom_loop_detection: bool = True
     doom_loop: DoomLoopConfig = Field(default_factory=DoomLoopConfig)
+    submission_guard: SubmissionGuardConfig = Field(default_factory=SubmissionGuardConfig)
+    max_submission_retries: int = 2
     enable_repo_map: bool = False
     repo_root_for_map: str | None = None
     repo_map: RepoMapConfig = Field(default_factory=RepoMapConfig)
@@ -107,6 +110,12 @@ class PatchCraftAgent(DefaultAgent):
         self.file_editor: StructuredFileEditor | None = (
             StructuredFileEditor(editor_root) if editor_root else None
         )
+        self.submission_guard: SubmissionGuard | None = (
+            SubmissionGuard(editor_root, self.config.submission_guard)
+            if editor_root and self.config.submission_guard.enabled
+            else None
+        )
+        self._submission_rejections: int = 0
         self.subagent_runner = ExplorationSubagentRunner(
             model=subagent_model or model,
             env=env,
@@ -540,6 +549,30 @@ class PatchCraftAgent(DefaultAgent):
             try:
                 raw_result = self.env.execute(action)
             except Submitted:
+                if (
+                    self.submission_guard is not None
+                    and self._submission_rejections < self.config.max_submission_retries
+                ):
+                    verdict = self.submission_guard.validate()
+                    if not verdict.allowed:
+                        self._submission_rejections += 1
+                        self.emit_event(
+                            EventType.TOOL_RESULT,
+                            {
+                                "tool_name": tool_name,
+                                "returncode": 1,
+                                "submission_blocked": True,
+                                "issues": verdict.issues,
+                            },
+                        )
+                        outputs.append(
+                            {
+                                "output": verdict.to_feedback_message(),
+                                "returncode": 1,
+                                "exception_info": "SubmissionGuardBlocked",
+                            }
+                        )
+                        continue
                 self.emit_event(
                     EventType.TOOL_RESULT,
                     {"tool_name": tool_name, "returncode": 0, "submitted": True},

@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+from pydantic import BaseModel, Field
+
+from patchcraft.codebase.diagnostics import check_python_syntax
+from patchcraft.eval.verifier import is_test_path
+
+
+class SubmissionGuardConfig(BaseModel):
+    """Configuration for pre-submission workspace self-audit inside PatchCraftAgent."""
+
+    enabled: bool = False
+    disallow_test_edits: bool = True
+    check_python_syntax: bool = True
+    require_non_empty_diff: bool = False
+
+
+class SubmissionVerdict(BaseModel):
+    allowed: bool
+    issues: list[str] = Field(default_factory=list)
+    touched_files: list[str] = Field(default_factory=list)
+
+    def to_feedback_message(self) -> str:
+        bullet_list = "\n".join(f"- {issue}" for issue in self.issues)
+        return (
+            "[SUBMISSION GUARD BLOCKED] Premature submission intercepted before exiting:\n"
+            f"{bullet_list}\n"
+            "Fix the issue(s) above, re-verify tests, and submit again."
+        )
+
+
+class SubmissionGuard:
+    """Validates workspace edits before allowing PatchCraftAgent to accept COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT."""
+
+    def __init__(self, workspace_root: Path | str, config: SubmissionGuardConfig | None = None) -> None:
+        self.workspace_root = Path(workspace_root).resolve()
+        self.config = config or SubmissionGuardConfig(enabled=True)
+
+    def _detect_touched_files(self) -> list[str]:
+        if (self.workspace_root / ".git").exists():
+            res = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=str(self.workspace_root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if res.returncode == 0:
+                files: list[str] = []
+                for line in res.stdout.splitlines():
+                    if len(line) >= 4:
+                        rel = line[3:].strip()
+                        if " -> " in rel:
+                            rel = rel.split(" -> ", 1)[1].strip()
+                        norm = rel.replace("\\", "/")
+                        if not norm.startswith((".patchcraft_", "__pycache__", ".pytest_cache")):
+                            files.append(norm)
+                return files
+
+        # Non-git fallback: scan Python files directly in workspace root
+        py_files: list[str] = []
+        for p in self.workspace_root.rglob("*.py"):
+            rel = p.relative_to(self.workspace_root).as_posix()
+            if "__pycache__" not in rel.split("/") and ".venv" not in rel.split("/"):
+                py_files.append(rel)
+        return sorted(py_files)
+
+    def validate(self) -> SubmissionVerdict:
+        if not self.config.enabled:
+            return SubmissionVerdict(allowed=True)
+
+        touched = self._detect_touched_files()
+        issues: list[str] = []
+
+        if self.config.require_non_empty_diff and not touched:
+            issues.append("No modified files detected in workspace; expected a code fix before submitting.")
+
+        if self.config.disallow_test_edits:
+            bad_tests = [f for f in touched if is_test_path(f)]
+            if bad_tests:
+                issues.append(f"Disallowed edits to test file(s): {', '.join(bad_tests)}. Revert test changes.")
+
+        if self.config.check_python_syntax:
+            for rel in touched:
+                if not rel.endswith(".py"):
+                    continue
+                abs_path = self.workspace_root / rel
+                if not abs_path.is_file():
+                    continue
+                diags = check_python_syntax(abs_path)
+                for diag in diags:
+                    issues.append(f"Python syntax error in {rel}:{diag.line}: {diag.message}")
+
+        return SubmissionVerdict(
+            allowed=len(issues) == 0,
+            issues=issues,
+            touched_files=touched,
+        )

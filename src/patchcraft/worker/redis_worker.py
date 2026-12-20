@@ -41,6 +41,7 @@ class PatchCraftRedisWorker:
         *,
         redis_client: Any,
         command_stream: str = "agent:commands",
+        dead_letter_stream: str | None = None,
         consumer_group: str = "patchcraft-workers",
         consumer_name: str = "worker-1",
         checkpoint_store: CheckpointStore | None = None,
@@ -52,6 +53,7 @@ class PatchCraftRedisWorker:
     ) -> None:
         self._redis = redis_client
         self.command_stream = command_stream
+        self.dead_letter_stream = dead_letter_stream or f"{command_stream}:dlq"
         self.consumer_group = consumer_group
         self.consumer_name = consumer_name
         self.control_plane_url = control_plane_url
@@ -158,8 +160,33 @@ class PatchCraftRedisWorker:
             if callable(cleanup):
                 cleanup()
 
+    def _process_stream_entry(self, stream_name: str, msg_id: Any, fields: dict[Any, Any]) -> bool:
+        raw_payload = fields.get("payload") or fields.get(b"payload")
+        if isinstance(raw_payload, bytes):
+            raw_payload = raw_payload.decode("utf-8", errors="replace")
+        try:
+            if not raw_payload:
+                raise ValueError(f"Missing 'payload' field in command entry {msg_id}")
+            cmd = TaskCommand.model_validate_json(str(raw_payload))
+            self.handle_command(cmd)
+            self._redis.xack(stream_name, self.consumer_group, msg_id)
+            return True
+        except Exception as exc:
+            logger.error("Failed processing command %s; routing to DLQ %s: %s", msg_id, self.dead_letter_stream, exc)
+            self._redis.xadd(
+                self.dead_letter_stream,
+                {
+                    "original_id": str(msg_id),
+                    "consumer": self.consumer_name,
+                    "error": str(exc)[:500],
+                    "payload": str(raw_payload or "")[:4000],
+                },
+            )
+            self._redis.xack(stream_name, self.consumer_group, msg_id)
+            return False
+
     def poll_once(self, *, block_ms: int = 1000, count: int = 1) -> int:
-        """Consume up to `count` pending commands from Redis Stream, process, and XACK."""
+        """Consume up to `count` pending commands from Redis Stream, routing poison entries to DLQ + XACK."""
         entries = self._redis.xreadgroup(
             self.consumer_group,
             self.consumer_name,
@@ -170,11 +197,23 @@ class PatchCraftRedisWorker:
         processed = 0
         for stream_name, messages in entries or []:
             for msg_id, fields in messages:
-                raw_payload = fields.get("payload") or fields.get(b"payload")
-                if isinstance(raw_payload, bytes):
-                    raw_payload = raw_payload.decode("utf-8")
-                cmd = TaskCommand.model_validate_json(raw_payload)
-                self.handle_command(cmd)
-                self._redis.xack(stream_name, self.consumer_group, msg_id)
-                processed += 1
+                if self._process_stream_entry(str(stream_name), msg_id, fields):
+                    processed += 1
         return processed
+
+    def reclaim_stale_pending(self, *, min_idle_ms: int = 60_000, count: int = 5) -> int:
+        """Reclaim orphaned PEL commands left behind by crashed worker pods via Redis XAUTOCLAIM."""
+        res = self._redis.xautoclaim(
+            self.command_stream,
+            self.consumer_group,
+            self.consumer_name,
+            min_idle_time=min_idle_ms,
+            start_id="0-0",
+            count=count,
+        )
+        messages = res[1] if isinstance(res, (tuple, list)) and len(res) >= 2 else []
+        reclaimed = 0
+        for msg_id, fields in messages:
+            if self._process_stream_entry(self.command_stream, msg_id, fields):
+                reclaimed += 1
+        return reclaimed

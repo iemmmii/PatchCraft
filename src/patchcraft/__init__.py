@@ -69,7 +69,15 @@ from patchcraft.eval import (
     render_ablation_markdown,
     summarize_profile,
 )
-from patchcraft.guards import DoomLoopAlert, DoomLoopConfig, DoomLoopDetector, DoomLoopTrigger
+from patchcraft.guards import (
+    DoomLoopAlert,
+    DoomLoopConfig,
+    DoomLoopDetector,
+    DoomLoopTrigger,
+    SubmissionGuard,
+    SubmissionGuardConfig,
+    SubmissionVerdict,
+)
 from patchcraft.mcp import (
     SEARCH_MCP_TOOLS_SCHEMA,
     HttpMcpClient,
@@ -166,6 +174,9 @@ __all__ = [
     "SEARCH_MCP_TOOLS_SCHEMA",
     "StdioMcpClient",
     "StructuredFileEditor",
+    "SubmissionGuard",
+    "SubmissionGuardConfig",
+    "SubmissionVerdict",
     "SymbolDef",
     "TaskCommand",
     "TaskEvalResult",

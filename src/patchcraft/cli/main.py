@@ -72,10 +72,14 @@ def worker(
             time.sleep(2)
 
     typer.echo(f"PatchCraft worker '{consumer_name}' listening on {redis_url} (control plane: {control_plane_url})")
+    tick = 0
     try:
         while True:
             try:
+                if tick % 30 == 0:
+                    w.reclaim_stale_pending(min_idle_ms=60_000, count=5)
                 w.poll_once(block_ms=2000, count=1)
+                tick += 1
             except Exception as exc:
                 typer.echo(f"Worker loop error: {exc}", err=True)
                 time.sleep(1)
