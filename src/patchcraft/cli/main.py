@@ -147,6 +147,22 @@ def verify_patch(
         raise typer.Exit(code=1)
 
 
+@app.command(name="scan-patch")
+def scan_patch(
+    patch_file: str = typer.Argument(..., help="Path to a unified git diff patch file to scan for secrets & injection sinks"),
+    fail_on_high: bool = typer.Option(True, "--fail-on-high/--no-fail-on-high", help="Exit 1 when CRITICAL/HIGH findings exist"),
+) -> None:
+    """Scan added lines of a unified diff for hardcoded secrets, unsafe sinks, and debug leftovers."""
+    from pathlib import Path
+
+    from patchcraft.guards.patch_security import PatchSecurityScanner
+
+    report = PatchSecurityScanner().scan_diff(Path(patch_file).read_text(encoding="utf-8"))
+    typer.echo(report.format_text())
+    if fail_on_high and (report.critical_count > 0 or report.high_count > 0):
+        raise typer.Exit(code=1)
+
+
 @app.command(name="pr-summary")
 def pr_summary(
     patch_file: str = typer.Argument(..., help="Path to a unified git diff patch file"),

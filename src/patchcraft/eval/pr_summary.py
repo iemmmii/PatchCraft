@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from patchcraft.codebase.treesitter_extractor import extract_with_treesitter
 from patchcraft.eval.trajectory import TrajectoryReport
 from patchcraft.eval.verifier import PatchVerificationResult, parse_diff_stats
+from patchcraft.guards.patch_security import PatchSecurityReport, PatchSecurityScanner
 
 _HUNK_LINE_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@(?:\s+(.*))?$")
 _DIFF_FILE_RE = re.compile(r"^diff --git a/(.+?) b/(.+?)$")
@@ -42,6 +43,7 @@ class PrSummaryReport(BaseModel):
     steps_used: int | None = None
     cache_hit_pct: float | None = None
     cost_usd: float | None = None
+    security_report: PatchSecurityReport | None = None
 
     def render_markdown(self) -> str:
         lines = [
@@ -50,6 +52,9 @@ class PrSummaryReport(BaseModel):
             "### Summary of Changes",
             f"- **Modified Files**: `{len(self.files)}` | **Diff Churn**: `+{self.total_added} / -{self.total_deleted}` (`{self.total_churn}` lines)",
         ]
+        if self.security_report is not None:
+            sec_badge = "CLEAN (0 findings)" if self.security_report.clean else f"{len(self.security_report.findings)} finding(s)"
+            lines.append(f"- **Diff Security Scan**: `{sec_badge}`")
         if self.verification_passed is not None:
             badge = "PASS" if self.verification_passed else "FAIL"
             cmd_note = f" (`{self.verification_command}`)" if self.verification_command else ""
@@ -198,4 +203,5 @@ class PrReportGenerator:
             steps_used=trajectory.total_steps if trajectory is not None else None,
             cache_hit_pct=trajectory.overall_cache_hit_pct if trajectory is not None else None,
             cost_usd=trajectory.cost_usd if trajectory is not None else None,
+            security_report=PatchSecurityScanner().scan_diff(patch_text),
         )

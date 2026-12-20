@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from patchcraft.codebase.diagnostics import check_syntax
 from patchcraft.eval.verifier import is_test_path, parse_diff_stats
+from patchcraft.guards.patch_security import FindingSeverity, PatchSecurityScanner
 
 
 class SubmissionGuardConfig(BaseModel):
@@ -17,6 +18,7 @@ class SubmissionGuardConfig(BaseModel):
     check_python_syntax: bool = True
     require_non_empty_diff: bool = False
     max_diff_churn_lines: int = Field(default=0, ge=0)
+    block_critical_security_findings: bool = True
 
 
 class SubmissionVerdict(BaseModel):
@@ -95,7 +97,9 @@ class SubmissionGuard:
                 for diag in diags:
                     issues.append(f"Syntax error in {rel}:{diag.line}: {diag.message}")
 
-        if self.config.max_diff_churn_lines > 0 and (self.workspace_root / ".git").exists():
+        if (self.config.max_diff_churn_lines > 0 or self.config.block_critical_security_findings) and (
+            self.workspace_root / ".git"
+        ).exists():
             diff_proc = subprocess.run(
                 ["git", "diff"],
                 cwd=str(self.workspace_root),
@@ -106,13 +110,22 @@ class SubmissionGuard:
                 check=False,
             )
             if diff_proc.returncode == 0 and diff_proc.stdout.strip():
-                _, added, deleted = parse_diff_stats(diff_proc.stdout)
-                churn = added + deleted
-                if churn > self.config.max_diff_churn_lines:
-                    issues.append(
-                        f"Diff churn ({churn} lines: +{added}/-{deleted}) exceeds max_diff_churn_lines="
-                        f"{self.config.max_diff_churn_lines}. Keep the fix minimal and surgical."
-                    )
+                if self.config.max_diff_churn_lines > 0:
+                    _, added, deleted = parse_diff_stats(diff_proc.stdout)
+                    churn = added + deleted
+                    if churn > self.config.max_diff_churn_lines:
+                        issues.append(
+                            f"Diff churn ({churn} lines: +{added}/-{deleted}) exceeds max_diff_churn_lines="
+                            f"{self.config.max_diff_churn_lines}. Keep the fix minimal and surgical."
+                        )
+                if self.config.block_critical_security_findings:
+                    sec_report = PatchSecurityScanner().scan_diff(diff_proc.stdout)
+                    for finding in sec_report.findings:
+                        if finding.severity in (FindingSeverity.CRITICAL, FindingSeverity.HIGH):
+                            issues.append(
+                                f"Security finding [{finding.severity.value}/{finding.rule_id}] at "
+                                f"{finding.file_path}:{finding.line}: {finding.message}"
+                            )
 
         return SubmissionVerdict(
             allowed=len(issues) == 0,
