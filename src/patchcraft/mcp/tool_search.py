@@ -271,3 +271,18 @@ def parse_tool_search_command(command: str) -> str | None:
     if (raw.startswith('"') and raw.endswith('"')) or (raw.startswith("'") and raw.endswith("'")):
         return raw[1:-1].strip()
     return raw
+
+
+def parse_mcp_call_command(command: str) -> tuple[str, dict[str, Any]] | None:
+    """Detect virtual CLI MCP call `patchcraft-mcp-call <qualified_name> [<json_args>]`."""
+    match = re.match(r"^\s*patchcraft-mcp-call\s+([A-Za-z0-9_.-]+)(?:\s+(.*))?$", command, re.DOTALL)
+    if not match:
+        return None
+    qualified_name = match.group(1).strip()
+    raw_args = (match.group(2) or "").strip()
+    if not raw_args:
+        return qualified_name, {}
+    parsed = json.loads(raw_args)
+    if not isinstance(parsed, dict):
+        raise ValueError("MCP tool arguments must be a JSON object.")
+    return qualified_name, parsed

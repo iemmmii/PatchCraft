@@ -26,7 +26,7 @@ from patchcraft.contracts.checkpoint import (
 from patchcraft.contracts.command import ApprovalDecision, PolicyConfig
 from patchcraft.contracts.events import AgentEvent, EventType
 from patchcraft.guards.doom_loop import DoomLoopConfig, DoomLoopDetector
-from patchcraft.mcp.tool_search import ToolSearchRegistry, parse_tool_search_command
+from patchcraft.mcp.tool_search import ToolSearchRegistry, parse_mcp_call_command, parse_tool_search_command
 from patchcraft.policy.guard import ApprovalRequired, CommandPolicyGuard, PolicyVerdict
 from patchcraft.sinks.base import EventSink, NullEventSink
 from patchcraft.subagent.explorer import (
@@ -355,6 +355,22 @@ class PatchCraftAgent(DefaultAgent):
                         "exception_info": "",
                     }
                 )
+                continue
+
+            # Stage 1 M4: Intercept live MCP tool invocation (`patchcraft-mcp-call <qualified_name> <json_args>`)
+            if self.config.enable_mcp_tool_search and self.tool_registry is not None and command.strip().startswith("patchcraft-mcp-call "):
+                try:
+                    parsed_call = parse_mcp_call_command(command)
+                    assert parsed_call is not None
+                    qname, mcp_args = parsed_call
+                    self.emit_event(EventType.TOOL_CALL, {"tool_name": qname, "arguments": mcp_args})
+                    mcp_res = self.tool_registry.invoke(qname, mcp_args)
+                    rendered_res = mcp_res if isinstance(mcp_res, str) else json.dumps(mcp_res, ensure_ascii=False, indent=2)
+                    self.emit_event(EventType.TOOL_RESULT, {"tool_name": qname, "returncode": 0})
+                    outputs.append({"output": rendered_res, "returncode": 0, "exception_info": ""})
+                except Exception as exc:
+                    self.emit_event(EventType.TOOL_RESULT, {"tool_name": "mcp_call", "returncode": 1, "error": str(exc)})
+                    outputs.append({"output": f"[MCP CALL ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
                 continue
 
             # Stage 1 M4: Intercept StructuredFileEditor virtual commands (patchcraft-view / edit / rollback)

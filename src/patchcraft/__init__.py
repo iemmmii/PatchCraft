@@ -45,8 +45,10 @@ from patchcraft.contracts import (
 from patchcraft.environments import (
     AttachableDockerConfig,
     AttachableDockerEnvironment,
+    GitWorktreeManager,
     LocalWorkspaceConfig,
     LocalWorkspaceEnvironment,
+    WorktreeSession,
 )
 from patchcraft.eval import (
     DEFAULT_ABLATION_PROFILES,
@@ -64,6 +66,7 @@ from patchcraft.mcp import (
     HttpMcpClient,
     McpProtocolError,
     McpToolDefinition,
+    PatchCraftMcpServer,
     StdioMcpClient,
     ToolSearchHit,
     ToolSearchRegistry,
@@ -115,6 +118,7 @@ __all__ = [
     "ExternalizedOutputRef",
     "ExternalizerConfig",
     "FileOutline",
+    "GitWorktreeManager",
     "HierarchicalContextConfig",
     "HierarchicalContextManager",
     "HttpCheckpointStore",
@@ -132,6 +136,7 @@ __all__ = [
     "OutputExternalizer",
     "PatchCraftAgent",
     "PatchCraftAgentConfig",
+    "PatchCraftMcpServer",
     "PatchCraftRedisWorker",
     "PendingApproval",
     "PolicyConfig",
@@ -154,6 +159,7 @@ __all__ = [
     "TodoStatus",
     "ToolSearchHit",
     "ToolSearchRegistry",
+    "WorktreeSession",
     "build_sandbox_file_writer",
     "check_python_syntax",
     "extract_go_outline",

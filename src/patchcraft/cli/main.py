@@ -77,6 +77,16 @@ def worker(
         typer.echo("PatchCraft worker shutting down cleanly.")
 
 
+@app.command(name="mcp-server")
+def mcp_server(
+    repo: str = typer.Option(".", "--repo", "-r", help="Repository root directory to expose via MCP JSON-RPC 2.0"),
+) -> None:
+    """Start PatchCraft's built-in JSON-RPC 2.0 MCP Server over stdio."""
+    from patchcraft.mcp.stdio_server import PatchCraftMcpServer
+
+    PatchCraftMcpServer(repo).serve_stdio()
+
+
 @app.command()
 def version() -> None:
     """Print PatchCraft version and tree-sitter backend status."""
