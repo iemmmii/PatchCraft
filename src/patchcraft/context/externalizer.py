@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from patchcraft.codebase.failure_parser import FailureDiagnosticsParser
 from patchcraft.contracts.checkpoint import ExternalizedOutputRef
 
 _ERROR_SIGNAL_RE = re.compile(
@@ -62,6 +63,7 @@ class OutputExternalizer:
         *,
         step_count: int,
         sandbox_writer: Callable[[str, str], None] | None = None,
+        workspace_root: Path | str | None = None,
     ) -> tuple[dict[str, Any], ExternalizedOutputRef | None]:
         """Inspect a tool execution output dict; externalize if oversized.
 
@@ -95,14 +97,27 @@ class OutputExternalizer:
         head_block = "\n".join(lines[:head_end])
         tail_block = "\n".join(lines[tail_start:]) if tail_start < total_lines else ""
         error_highlights = self._extract_error_highlights(lines, head_end, tail_start)
+        structured_block = ""
+        structured_frame_count = 0
+        if int(output.get("returncode", 0)) != 0:
+            diag_report = FailureDiagnosticsParser(workspace_root).parse(raw_text, max_frames=8)
+            structured_frame_count = len(diag_report.frames)
+            if structured_frame_count > 0:
+                structured_block = diag_report.format_compact(max_frames=8)
 
         parts: list[str] = [
             f"[OUTPUT EXTERNALIZED: ref_id={ref_id} | {total_lines} lines, {total_chars} chars]",
             f"Full output saved to: {sandbox_path}",
             f"Inspect slices via: sed -n 'START,ENDp' {sandbox_path}  (or grep -n PATTERN {sandbox_path})",
-            f"--- HEAD (lines 1-{head_end}) ---",
-            head_block,
         ]
+        if structured_block:
+            parts.append(structured_block)
+        parts.extend(
+            [
+                f"--- HEAD (lines 1-{head_end}) ---",
+                head_block,
+            ]
+        )
 
         if omitted_lines > 0:
             parts.append(f"... [{omitted_lines} middle lines omitted from context] ...")
@@ -135,6 +150,7 @@ class OutputExternalizer:
         extra["externalized_ref"] = ref.model_dump(mode="json")
         extra["original_chars"] = total_chars
         extra["compacted_chars"] = len(compact_text)
+        extra["structured_failure_frames"] = structured_frame_count
         compacted["extra"] = extra
         return compacted, ref
 

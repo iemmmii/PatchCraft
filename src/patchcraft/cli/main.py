@@ -147,6 +147,25 @@ def verify_patch(
         raise typer.Exit(code=1)
 
 
+@app.command(name="parse-errors")
+def parse_errors(
+    log_file: str = typer.Argument(..., help="Path to a compiler/test failure log file (pytest, javac/mvn, tsc, go test)"),
+    repo: str | None = typer.Option(None, "--repo", "-r", help="Optional workspace root for path resolution & Tree-sitter AST binding"),
+    as_json: bool = typer.Option(False, "--json", help="Emit structured JSON report instead of compact text"),
+) -> None:
+    """Parse noisy multi-language compiler/test stack traces into workspace-filtered AST failure locations."""
+    from pathlib import Path
+
+    from patchcraft.codebase.failure_parser import FailureDiagnosticsParser
+
+    raw = Path(log_file).read_text(encoding="utf-8", errors="replace")
+    report = FailureDiagnosticsParser(repo).parse(raw)
+    if as_json:
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        typer.echo(report.format_compact() or "No structured failure frames detected.")
+
+
 @app.command(name="scan-patch")
 def scan_patch(
     patch_file: str = typer.Argument(..., help="Path to a unified git diff patch file to scan for secrets & injection sinks"),

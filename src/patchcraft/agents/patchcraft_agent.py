@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from pydantic import Field
@@ -125,6 +126,11 @@ class PatchCraftAgent(DefaultAgent):
         self._current_task_text: str = ""
         self._executed_commands: list[str] = []
         editor_root = self.config.workspace_root_for_editor or self.config.repo_root_for_map
+        self.workspace_root: Path | None = (
+            Path(editor_root).resolve()
+            if editor_root
+            else (Path(env.config.cwd).resolve() if isinstance(env, LocalWorkspaceEnvironment) else None)
+        )
         self.file_editor: StructuredFileEditor | None = (
             StructuredFileEditor(editor_root) if editor_root else None
         )
@@ -260,6 +266,7 @@ class PatchCraftAgent(DefaultAgent):
                 processed,
                 step_count=self.n_calls,
                 sandbox_writer=self._sandbox_writer,
+                workspace_root=self.workspace_root,
             )
             if ext_ref is not None:
                 self.externalized_outputs[ext_ref.ref_id] = ext_ref
@@ -489,6 +496,24 @@ class PatchCraftAgent(DefaultAgent):
                 except Exception as exc:
                     self.emit_event(EventType.TOOL_RESULT, {"tool_name": "mcp_call", "returncode": 1, "error": str(exc)})
                     outputs.append({"output": f"[MCP CALL ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
+                continue
+
+            if self.workspace_root is not None and command.strip().startswith("patchcraft-localize-error "):
+                from patchcraft.codebase.failure_parser import FailureDiagnosticsParser
+
+                rel_log = command.strip().removeprefix("patchcraft-localize-error ").strip().strip("'\"")
+                try:
+                    target = (self.workspace_root / rel_log.lstrip("/\\")).resolve()
+                    target.relative_to(self.workspace_root.resolve())
+                    if not target.is_file():
+                        outputs.append({"output": f"[LOCALIZE ERROR] Log file not found: {rel_log}", "returncode": 1, "exception_info": ""})
+                    else:
+                        diag = FailureDiagnosticsParser(self.workspace_root).parse(target.read_text(encoding="utf-8", errors="replace"))
+                        text_out = diag.format_compact(max_frames=12) or "[LOCALIZE ERROR] No structured compiler/test frames detected."
+                        self.emit_event(EventType.TOOL_CALL, {"tool_name": "localize_error", "log_path": rel_log, "frames": len(diag.frames)})
+                        outputs.append({"output": text_out, "returncode": 0, "exception_info": ""})
+                except ValueError:
+                    outputs.append({"output": f"[LOCALIZE ERROR] Refused path outside workspace: {rel_log}", "returncode": 1, "exception_info": ""})
                 continue
 
             # Stage 1 M4: Intercept Tree-sitter symbol definition, reference navigation & affected test selector

@@ -5,6 +5,11 @@ from patchcraft.codebase.diagnostics import (
     check_treesitter_syntax,
     format_diagnostics,
 )
+from patchcraft.codebase.failure_parser import (
+    FailureDiagnosticsParser,
+    FailureDiagnosticsReport,
+    FailureFrame,
+)
 from patchcraft.codebase.repo_map import (
     FileOutline,
     RepoMapConfig,
@@ -22,6 +27,9 @@ __all__ = [
     "AffectedTestSelector",
     "CodebaseSearchIndex",
     "DiagnosticIssue",
+    "FailureDiagnosticsParser",
+    "FailureDiagnosticsReport",
+    "FailureFrame",
     "FileOutline",
     "ReferenceHit",
     "RepoMapConfig",
