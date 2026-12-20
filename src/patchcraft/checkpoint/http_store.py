@@ -61,3 +61,25 @@ class HttpCheckpointStore:
         resp.raise_for_status()
         data = resp.json()
         return list(data.get("checkpoint_ids", []))
+
+    def is_task_cancelled(self, task_id: str) -> bool:
+        """Poll CraftRuntime's internal status endpoint for cooperative cancellation (fail-open on blip)."""
+        url = f"{self.base_url}/internal/tasks/{task_id}/status"
+        try:
+            resp = self._session.get(url, headers=self._headers, timeout=min(5, self.timeout_sec))
+            if resp.status_code != 200:
+                return False
+            return bool(resp.json().get("cancel_requested", False))
+        except Exception:
+            return False
+
+    def send_heartbeat(self, task_id: str) -> bool:
+        """Refresh worker liveness heartbeat on CraftRuntime and return True if cancellation was requested."""
+        url = f"{self.base_url}/internal/tasks/{task_id}/heartbeat"
+        try:
+            resp = self._session.post(url, headers=self._headers, timeout=min(5, self.timeout_sec))
+            if resp.status_code != 200:
+                return False
+            return bool(resp.json().get("cancel_requested", False))
+        except Exception:
+            return False

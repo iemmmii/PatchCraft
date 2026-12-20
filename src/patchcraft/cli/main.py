@@ -173,6 +173,41 @@ def mcp_server(
 
 
 @app.command()
+def doctor() -> None:
+    """Run local environment health checks (Python, Tree-sitter grammars, Git, Bash, JDK, .env presence)."""
+    import platform
+    import shutil
+    import sys
+    from pathlib import Path
+
+    from patchcraft.codebase.treesitter_extractor import is_treesitter_available
+    from patchcraft.environments.local_workspace import _resolve_bash_executable
+
+    ts = {lang: is_treesitter_available(lang) for lang in ("python", "java", "typescript")}
+    git_bin = shutil.which("git")
+    bash_bin = _resolve_bash_executable()
+    javac_bin = shutil.which("javac")
+    if not javac_bin:
+        for cand in (
+            Path(os.environ.get("JAVA_HOME", "")) / "bin" / "javac.exe",
+            Path(r"D:\Java\jdk-17\bin\javac.exe"),
+        ):
+            if cand.is_file():
+                javac_bin = str(cand)
+                break
+    jdk_dir = str(Path(javac_bin).parent) if javac_bin else None
+    env_present = (Path.cwd() / ".env").is_file() or bool(os.getenv("DEEPSEEK_API_KEY"))
+
+    typer.echo(f"PatchCraft Doctor ({platform.system()} {platform.release()})")
+    typer.echo(f"  Python      : {sys.version.split()[0]} ({sys.executable})")
+    typer.echo(f"  Tree-sitter : {ts}")
+    typer.echo(f"  Git         : {'OK (' + git_bin + ')' if git_bin else 'MISSING'}")
+    typer.echo(f"  Bash        : {'OK (' + bash_bin + ')' if bash_bin else 'FALLBACK (shell)'}")
+    typer.echo(f"  JDK (javac) : {'OK (' + str(jdk_dir) + ')' if jdk_dir else 'NOT FOUND'}")
+    typer.echo(f"  API Config  : {'CONFIGURED' if env_present else 'NOT CONFIGURED (optional for offline tests)'}")
+
+
+@app.command()
 def version() -> None:
     """Print PatchCraft version and tree-sitter backend status."""
     from patchcraft.codebase.treesitter_extractor import is_treesitter_available

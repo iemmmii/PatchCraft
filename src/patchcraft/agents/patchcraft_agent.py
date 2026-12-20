@@ -106,6 +106,7 @@ class PatchCraftAgent(DefaultAgent):
         subagent_model: Model | None = None,
         tool_registry: ToolSearchRegistry | None = None,
         memory_store: EpisodicMemoryStore | None = None,
+        cancellation_checker: Callable[[], bool] | None = None,
         config_class: type = PatchCraftAgentConfig,
         **kwargs: Any,
     ) -> None:
@@ -120,6 +121,7 @@ class PatchCraftAgent(DefaultAgent):
         self.repo_map_generator = RepoMapGenerator(self.config.repo_map)
         self.tool_registry: ToolSearchRegistry | None = tool_registry
         self.memory_store: EpisodicMemoryStore | None = memory_store
+        self.cancellation_checker: Callable[[], bool] | None = cancellation_checker
         self._current_task_text: str = ""
         self._executed_commands: list[str] = []
         editor_root = self.config.workspace_root_for_editor or self.config.repo_root_for_map
@@ -687,6 +689,24 @@ class PatchCraftAgent(DefaultAgent):
     def _run_loop(self) -> dict:
         try:
             while True:
+                if self.cancellation_checker is not None:
+                    try:
+                        cancelled = bool(self.cancellation_checker())
+                    except Exception:
+                        cancelled = False
+                    if cancelled:
+                        if self.checkpoint_store is not None:
+                            self.save_checkpoint(status=TaskStatus.FAILED)
+                        self.emit_event(
+                            EventType.TASK_FAILED,
+                            {
+                                "exit_status": "Cancelled",
+                                "reason": "cooperative_cancel",
+                                "metrics": self.metrics.model_dump(mode="json"),
+                            },
+                        )
+                        self.save(self.config.output_path)
+                        return {"exit_status": "Cancelled", "submission": ""}
                 try:
                     self.step()
                     self.n_consecutive_format_errors = 0

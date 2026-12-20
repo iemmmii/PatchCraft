@@ -120,11 +120,17 @@ class PatchCraftRedisWorker:
 
         model = self._model_factory(cmd)
         env = self._env_factory(cmd)
+        cancel_probe = (
+            (lambda tid=cmd.task_id: self._checkpoint_store.send_heartbeat(tid))
+            if hasattr(self._checkpoint_store, "send_heartbeat")
+            else None
+        )
         agent = PatchCraftAgent(
             model=model,
             env=env,
             event_sink=sink,
             checkpoint_store=self._checkpoint_store,
+            cancellation_checker=cancel_probe,
             task_id=cmd.task_id,
             step_limit=cmd.limits.max_steps,
             cost_limit=cmd.limits.max_cost_usd,
