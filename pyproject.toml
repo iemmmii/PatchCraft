@@ -81,12 +81,20 @@ contree = [
     "contree-sdk>=0.2.0,<0.5",  # 0.5 removed ContreeSync, see environments/extra/contree.py
 ]
 
+treesitter = [
+    "tree-sitter>=0.23.0",
+    "tree-sitter-python>=0.23.0",
+    "tree-sitter-java>=0.23.0",
+    "tree-sitter-typescript>=0.23.0",
+]
+
 [project.urls]
 Documentation = "https://mini-swe-agent.com/latest/"
 Repository = "https://github.com/SWE-agent/mini-swe-agent"
 "Bug Tracker" = "https://github.com/SWE-agent/mini-swe-agent/issues"
 
 [project.scripts]
+patchcraft = "patchcraft.cli.main:app"
 mini = "minisweagent.run.mini:app"
 mini-swe-agent = "minisweagent.run.mini:app"
 mini-extra = "minisweagent.run.utilities.mini_extra:main"

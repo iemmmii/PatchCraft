@@ -15,8 +15,8 @@ It is designed as **Project 1 (Python Agent Execution Kernel)** of a dual-projec
 | **Warm Pool Sandbox Attachment** | `environments/attachable_docker.py` | Extends `DockerEnvironment` to attach to pre-allocated external containers (`attach(container_id)`) without invoking `docker run` or destroying pool-owned containers, plus cross-platform cleanup. |
 | **Policy Guard & Stateless HITL** | `policy/guard.py` | Enforces `DENY` / `REQUIRE_APPROVAL` rules on risky commands and protected paths; suspends with `WAITING_APPROVAL` checkpoint to release worker threads immediately until human review. |
 | **Context Engineering** | `context/externalizer.py`, `context/hierarchical.py` | Externalizes oversized tool logs (`>4000` chars / `>120` lines) with Python/Java error highlights + `sed -n` pointers; KV-Cache friendly hierarchical compaction preserving static prefix & rolling verbatim recent turns. |
-| **Codebase Awareness & Guardrails** | `codebase/repo_map.py`, `guards/doom_loop.py` | Aider-inspired PageRank structural `<repo_map>` supporting both **Python (AST)** and **Java** with Issue-mention boost; `DoomLoopDetector` catching repeated commands, `A-B-A-B` oscillations, and normalized error loops. |
-| **Subagent & MCP Progressive Discovery** | `subagent/explorer.py`, `mcp/tool_search.py` | Read-only isolated exploration subagents (sync & parallel) preventing context pollution; BM25 `ToolSearchRegistry` with lazy schema activation & JSON Schema validation to slash prompt schema tokens. |
+| **Codebase Awareness & Guardrails** | `codebase/repo_map.py`, `codebase/treesitter_extractor.py`, `guards/doom_loop.py` | Aider-inspired PageRank structural `<repo_map>` powered by real **Tree-sitter AST** (**Python, Java, TypeScript/TSX**) + **Go** extractor with graceful fallback & Issue-mention boost; `DoomLoopDetector` catching repeated commands, `A-B-A-B` oscillations, and normalized error loops. |
+| **Subagent & Real MCP JSON-RPC 2.0** | `subagent/explorer.py`, `mcp/tool_search.py`, `mcp/jsonrpc_client.py` | Read-only isolated exploration subagents (sync & parallel) preventing context pollution; real **JSON-RPC 2.0 MCP Client** (`StdioMcpClient` / `HttpMcpClient`) implementing `initialize`, `tools/list`, `tools/call` + BM25 `ToolSearchRegistry` progressive schema disclosure. |
 | **Safe Editing & Diagnostics** | `tools/editor.py`, `codebase/diagnostics.py` | Unique-match `StructuredFileEditor` with workspace escape protection, pre-edit `.patchcraft_backups/` rollback, and instant Python/Java syntax diagnostics. |
 | **Ablation & SWE-bench Harness** | `eval/runner.py`, `eval/swebench_adapter.py` | Built-in `v0_baseline -> v3_full` ablation runner + HuggingFace `SWE-bench_Lite` / `Multi-SWE-bench` stratified loader & official `preds.json` exporter. |
 
@@ -32,19 +32,22 @@ PatchCraft/
 │   └── patchcraft/                 # PatchCraft engineering engine
 │       ├── agents/                 # PatchCraftAgent (cloud hooks + ablation switches)
 │       ├── checkpoint/             # Atomic CheckpointStore
-│       ├── cli/                    # DeepSeek smoke runner
-│       ├── codebase/               # Python/Java PageRank RepoMap & diagnostics
+│       ├── cli/                    # `patchcraft` Typer CLI (repomap, worker, version) & DeepSeek smoke runner
+│       ├── codebase/               # Tree-sitter Python/Java/TS + Go PageRank RepoMap & diagnostics
 │       ├── config/                 # DeepSeek YAML configuration
 │       ├── context/                # OutputExternalizer & HierarchicalContextManager
 │       ├── contracts/              # Pydantic v2 models validated against contracts/*.schema.json
-│       ├── environments/           # AttachableDockerEnvironment
-│       ├── eval/                   # AblationEvalRunner & sample Python/Java tasks
+│       ├── environments/           # AttachableDockerEnvironment & LocalWorkspaceEnvironment
+│       ├── eval/                   # AblationEvalRunner, live DeepSeek bench & SWE-bench adapter
 │       ├── guards/                 # DoomLoopDetector
-│       ├── mcp/                    # ToolSearchRegistry (progressive disclosure)
+│       ├── mcp/                    # Real JSON-RPC 2.0 Stdio/HTTP MCP Client & BM25 ToolSearchRegistry
 │       ├── policy/                 # CommandPolicyGuard & ApprovalRequired
-│       ├── sinks/                  # EventSink & JsonlEventSink
-│       └── subagent/               # Read-only ExplorationSubagentRunner
-└── tests/patchcraft/               # 23 deterministic unit & end-to-end lifecycle tests
+│       ├── sinks/                  # EventSink, JsonlEventSink & RedisStreamEventSink
+│       ├── subagent/               # Read-only ExplorationSubagentRunner
+│       ├── tools/                  # StructuredFileEditor (unique match + rollback + diagnostics)
+│       └── worker/                 # Stateless PatchCraftRedisWorker
+├── Dockerfile                      # Production Python 3.12-slim distributed worker image
+└── tests/patchcraft/               # 33 deterministic unit, Tree-sitter, MCP JSON-RPC & contract tests
 ```
 
 ---
@@ -59,14 +62,27 @@ $env:MSWEA_SILENT_STARTUP = "1"
 pytest -v tests/patchcraft
 ```
 
-### 2. Configure DeepSeek API & Run Live Smoke Test
+### 2. Use the `patchcraft` CLI
+
+```powershell
+# Inspect version and active Tree-sitter grammar backends
+.\.venv\Scripts\patchcraft version
+
+# Generate a PageRank <repo_map> for any Python/Java/TypeScript/Go repository
+.\.venv\Scripts\patchcraft repomap . --query "CheckpointState"
+
+# Start a stateless Redis Stream worker connected to CraftRuntime
+.\.venv\Scripts\patchcraft worker --redis-url redis://localhost:6379/0 --control-plane-url http://localhost:8080
+```
+
+### 3. Configure DeepSeek API & Run Live Smoke Test
 
 ```powershell
 # 1. Copy template and add your DEEPSEEK_API_KEY (gitignored)
 Copy-Item .env.example .env
 
-# 2. Install runtime dependencies in .venv
-.\.venv\Scripts\pip install -e .
+# 2. Install runtime + Tree-sitter dependencies in .venv
+.\.venv\Scripts\pip install -e ".[treesitter]"
 
 # 3. Run a live Docker sandbox smoke task
 .\.venv\Scripts\python -m patchcraft.cli.run_deepseek_smoke --task "Inspect /workspace and summarize repository layout"

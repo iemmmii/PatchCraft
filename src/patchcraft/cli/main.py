@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+import os
+
+os.environ.setdefault("MSWEA_SILENT_STARTUP", "1")
+
+import typer
+
+from patchcraft.codebase import RepoMapConfig, RepoMapGenerator
+
+app = typer.Typer(help="PatchCraft — Autonomous Software Engineering Agent CLI")
+
+
+@app.command()
+def repomap(
+    path: str = typer.Argument(".", help="Repository root directory to index"),
+    query: str = typer.Option("", "--query", "-q", help="Optional issue query for PageRank mention boost"),
+    max_tokens: int = typer.Option(1500, "--max-tokens", help="Maximum output token budget"),
+) -> None:
+    """Generate a structural PageRank <repo_map> for Python, Java, TypeScript, and Go repositories."""
+    gen = RepoMapGenerator(RepoMapConfig(max_tokens=max_tokens, min_files_for_map=1))
+    rendered = gen.render(path, query_text=query)
+    if not rendered:
+        typer.echo("No supported source files found.")
+        raise typer.Exit(code=1)
+    typer.echo(rendered)
+
+
+@app.command()
+def worker(
+    redis_url: str = typer.Option(
+        "redis://localhost:6379/0",
+        envvar="PATCHCRAFT_REDIS_URL",
+        help="Redis URL shared with CraftRuntime",
+    ),
+    control_plane_url: str = typer.Option(
+        "http://localhost:8080",
+        envvar="PATCHCRAFT_CONTROL_PLANE_URL",
+        help="CraftRuntime base URL for checkpoints",
+    ),
+    consumer_name: str = typer.Option(
+        "worker-1",
+        envvar="PATCHCRAFT_CONSUMER_NAME",
+        help="Unique Redis consumer name",
+    ),
+) -> None:
+    """Start a stateless PatchCraft Redis Stream worker connected to CraftRuntime."""
+    import time
+
+    import redis
+
+    from patchcraft.worker import PatchCraftRedisWorker
+
+    client = redis.Redis.from_url(redis_url, decode_responses=True)
+    w = PatchCraftRedisWorker(
+        redis_client=client,
+        control_plane_url=control_plane_url,
+        consumer_name=consumer_name,
+    )
+    while True:
+        try:
+            w.ensure_consumer_group()
+            break
+        except Exception as exc:
+            typer.echo(f"Waiting for Redis at {redis_url}: {exc}", err=True)
+            time.sleep(2)
+
+    typer.echo(f"PatchCraft worker '{consumer_name}' listening on {redis_url} (control plane: {control_plane_url})")
+    try:
+        while True:
+            try:
+                w.poll_once(block_ms=2000, count=1)
+            except Exception as exc:
+                typer.echo(f"Worker loop error: {exc}", err=True)
+                time.sleep(1)
+    except KeyboardInterrupt:
+        typer.echo("PatchCraft worker shutting down cleanly.")
+
+
+@app.command()
+def version() -> None:
+    """Print PatchCraft version and tree-sitter backend status."""
+    from patchcraft.codebase.treesitter_extractor import is_treesitter_available
+
+    langs = {lang: is_treesitter_available(lang) for lang in ("python", "java", "typescript")}
+    typer.echo(f"PatchCraft 0.1.0 | tree-sitter backends: {langs}")
+
+
+if __name__ == "__main__":
+    app()

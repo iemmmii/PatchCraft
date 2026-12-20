@@ -1,3 +1,7 @@
+import os as _os
+
+_os.environ.setdefault("MSWEA_SILENT_STARTUP", "1")
+
 from patchcraft.agents import PatchCraftAgent, PatchCraftAgentConfig
 from patchcraft.checkpoint import CheckpointStore, HttpCheckpointStore, LocalFileCheckpointStore
 from patchcraft.codebase import (
@@ -7,9 +11,12 @@ from patchcraft.codebase import (
     RepoMapGenerator,
     SymbolDef,
     check_python_syntax,
+    extract_go_outline,
     extract_java_outline,
     extract_python_outline,
+    extract_with_treesitter,
     format_diagnostics,
+    is_treesitter_available,
 )
 from patchcraft.context import (
     ExternalizerConfig,
@@ -52,7 +59,15 @@ from patchcraft.eval import (
     summarize_profile,
 )
 from patchcraft.guards import DoomLoopAlert, DoomLoopConfig, DoomLoopDetector, DoomLoopTrigger
-from patchcraft.mcp import SEARCH_MCP_TOOLS_SCHEMA, McpToolDefinition, ToolSearchHit, ToolSearchRegistry
+from patchcraft.mcp import (
+    SEARCH_MCP_TOOLS_SCHEMA,
+    HttpMcpClient,
+    McpProtocolError,
+    McpToolDefinition,
+    StdioMcpClient,
+    ToolSearchHit,
+    ToolSearchRegistry,
+)
 from patchcraft.policy import ApprovalRequired, CommandPolicyGuard, PolicyEvaluation, PolicyVerdict
 from patchcraft.sinks import (
     CompositeEventSink,
@@ -103,6 +118,7 @@ __all__ = [
     "HierarchicalContextConfig",
     "HierarchicalContextManager",
     "HttpCheckpointStore",
+    "HttpMcpClient",
     "InMemoryEventSink",
     "JsonlEventSink",
     "LimitsConfig",
@@ -110,6 +126,7 @@ __all__ = [
     "LocalFileCheckpointStore",
     "LocalWorkspaceConfig",
     "LocalWorkspaceEnvironment",
+    "McpProtocolError",
     "McpToolDefinition",
     "NullEventSink",
     "OutputExternalizer",
@@ -127,6 +144,7 @@ __all__ = [
     "RepoMapGenerator",
     "RunMetrics",
     "SEARCH_MCP_TOOLS_SCHEMA",
+    "StdioMcpClient",
     "StructuredFileEditor",
     "SymbolDef",
     "TaskCommand",
@@ -138,9 +156,12 @@ __all__ = [
     "ToolSearchRegistry",
     "build_sandbox_file_writer",
     "check_python_syntax",
+    "extract_go_outline",
     "extract_java_outline",
     "extract_python_outline",
+    "extract_with_treesitter",
     "format_diagnostics",
+    "is_treesitter_available",
     "render_ablation_markdown",
     "summarize_profile",
 ]

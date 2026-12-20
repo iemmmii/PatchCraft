@@ -4,9 +4,11 @@ from patchcraft.codebase.repo_map import (
     RepoMapConfig,
     RepoMapGenerator,
     SymbolDef,
+    extract_go_outline,
     extract_java_outline,
     extract_python_outline,
 )
+from patchcraft.codebase.treesitter_extractor import extract_with_treesitter, is_treesitter_available
 
 __all__ = [
     "DiagnosticIssue",
@@ -15,7 +17,10 @@ __all__ = [
     "RepoMapGenerator",
     "SymbolDef",
     "check_python_syntax",
+    "extract_go_outline",
     "extract_java_outline",
     "extract_python_outline",
+    "extract_with_treesitter",
     "format_diagnostics",
+    "is_treesitter_available",
 ]

@@ -40,6 +40,8 @@ _JAVA_METHOD_RE = re.compile(
 )
 _JAVA_IMPORT_RE = re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+)\.([A-Za-z_]\w*)\s*;")
 _JAVA_TYPE_TOKEN_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\b")
+_GO_TYPE_RE = re.compile(r"^\s*type\s+([A-Za-z_]\w*)\s+(struct|interface)\b")
+_GO_FUNC_RE = re.compile(r"^\s*func\s+(?:\(([^)]+)\)\s+)?([A-Za-z_]\w*)\s*\(([^)]*)\)")
 _QUERY_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
 
 
@@ -178,15 +180,39 @@ def extract_java_outline(rel_path: str, source: str) -> FileOutline:
     return outline
 
 
-class RepoMapGenerator:
-    """Aider-inspired structural RepoMap generator with cross-file PageRank and Issue-mention boosting."""
+def extract_go_outline(rel_path: str, source: str) -> FileOutline:
+    """Extract structs, interfaces, functions, methods, and referenced types from Go source."""
+    outline = FileOutline(rel_path=rel_path, language="go")
+    for lineno, raw_line in enumerate(source.splitlines(), start=1):
+        line = raw_line.split("//", 1)[0]
+        if type_m := _GO_TYPE_RE.match(line):
+            name, kind = type_m.group(1), type_m.group(2)
+            outline.symbols.append(SymbolDef(kind=kind, name=name, signature=f"type {name} {kind}", line=lineno))
+        elif func_m := _GO_FUNC_RE.match(line):
+            recv, name, params = func_m.group(1), func_m.group(2), " ".join(func_m.group(3).split())[:80]
+            sig = f"func ({recv.strip()}) {name}({params})" if recv else f"func {name}({params})"
+            parent = recv.strip().split()[-1].lstrip("*") if recv else None
+            outline.symbols.append(
+                SymbolDef(kind="method" if parent else "def", name=name, signature=sig, line=lineno, parent=parent)
+            )
+        for tok in _JAVA_TYPE_TOKEN_RE.findall(line):
+            outline.references.add(tok)
+    return outline
 
-    def __init__(self, config: RepoMapConfig | None = None) -> None:
+
+class RepoMapGenerator:
+    """Aider-inspired structural RepoMap generator with Tree-sitter AST, cross-file PageRank, and Issue boosting."""
+
+    def __init__(self, config: RepoMapConfig | None = None, *, prefer_treesitter: bool = True) -> None:
         self.config = config or RepoMapConfig()
+        self.prefer_treesitter = prefer_treesitter
 
     def scan_repository(self, root_dir: Path | str) -> list[FileOutline]:
+        from patchcraft.codebase.treesitter_extractor import extract_with_treesitter
+
         root = Path(root_dir).resolve()
         outlines: list[FileOutline] = []
+        supported_suffixes = {".py", ".java", ".ts", ".tsx", ".go"}
 
         for path in sorted(root.rglob("*")):
             if not path.is_file():
@@ -196,7 +222,7 @@ class RepoMapGenerator:
                 continue
 
             suffix = path.suffix.lower()
-            if suffix not in {".py", ".java"}:
+            if suffix not in supported_suffixes:
                 continue
 
             try:
@@ -205,12 +231,21 @@ class RepoMapGenerator:
                 continue
 
             rel_path = "/".join(rel_parts)
-            if suffix == ".py":
-                outline = extract_python_outline(rel_path, source)
-            else:
-                outline = extract_java_outline(rel_path, source)
+            outline: FileOutline | None = None
 
-            if outline.symbols:
+            if self.prefer_treesitter and suffix in {".py", ".java", ".ts", ".tsx"}:
+                ts_lang = {".py": "python", ".java": "java", ".ts": "typescript", ".tsx": "tsx"}[suffix]
+                outline = extract_with_treesitter(rel_path, source, ts_lang)
+
+            if outline is None:
+                if suffix == ".py":
+                    outline = extract_python_outline(rel_path, source)
+                elif suffix == ".java":
+                    outline = extract_java_outline(rel_path, source)
+                elif suffix == ".go":
+                    outline = extract_go_outline(rel_path, source)
+
+            if outline is not None and outline.symbols:
                 outlines.append(outline)
 
         return outlines
