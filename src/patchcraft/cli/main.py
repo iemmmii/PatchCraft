@@ -147,6 +147,24 @@ def verify_patch(
         raise typer.Exit(code=1)
 
 
+@app.command(name="pr-summary")
+def pr_summary(
+    patch_file: str = typer.Argument(..., help="Path to a unified git diff patch file"),
+    repo: str | None = typer.Option(None, "--repo", "-r", help="Optional repository root for Tree-sitter AST symbol attribution"),
+    trace: str | None = typer.Option(None, "--trace", "-t", help="Optional JsonlEventSink or CheckpointState file for telemetry"),
+    title: str = typer.Option("PatchCraft Automated Fix", "--title", help="Markdown heading for the PR summary"),
+) -> None:
+    """Generate a ready-to-post GitHub PR Markdown report with AST-attributed symbols and cost/cache telemetry."""
+    from pathlib import Path
+
+    from patchcraft.eval import PrReportGenerator, TrajectoryAnalyzer
+
+    patch_text = Path(patch_file).read_text(encoding="utf-8")
+    traj = TrajectoryAnalyzer().analyze_file(trace) if trace else None
+    report = PrReportGenerator().generate(patch_text, title=title, repo_root=repo, trajectory=traj)
+    typer.echo(report.render_markdown())
+
+
 @app.command(name="inspect")
 def inspect_trajectory(
     artifact: str = typer.Argument(..., help="Path to a PatchCraft JsonlEventSink (.jsonl) or CheckpointState (.json) file"),

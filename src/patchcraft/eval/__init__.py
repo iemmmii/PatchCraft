@@ -8,6 +8,7 @@ from patchcraft.eval.runner import (
     render_ablation_markdown,
     summarize_profile,
 )
+from patchcraft.eval.pr_summary import ChangedFileSummary, PrReportGenerator, PrSummaryReport
 from patchcraft.eval.trajectory import (
     CacheBreakEvent,
     TrajectoryAnalyzer,
@@ -20,10 +21,13 @@ __all__ = [
     "AblationEvalRunner",
     "AblationProfile",
     "CacheBreakEvent",
+    "ChangedFileSummary",
     "DEFAULT_ABLATION_PROFILES",
     "EvalTask",
     "HoldoutPatchVerifier",
     "PatchVerificationResult",
+    "PrReportGenerator",
+    "PrSummaryReport",
     "ProfileEvalSummary",
     "TaskEvalResult",
     "TrajectoryAnalyzer",
