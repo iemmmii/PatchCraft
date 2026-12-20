@@ -298,22 +298,41 @@ class PatchCraftAgent(DefaultAgent):
 
         return processed
 
+    @staticmethod
+    def _parse_json_cli_arg(raw: str) -> Any:
+        """Parse JSON passed to built-in virtual commands, tolerating bash single/double quotes and heredocs."""
+        text = raw.strip()
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            pass
+        if len(text) >= 2 and text[0] == "'" and text[-1] == "'":
+            unquoted = text[1:-1].replace("'\\''", "'")
+            return json.loads(unquoted)
+        if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+            unquoted = text[1:-1].replace('\\"', '"')
+            return json.loads(unquoted)
+        if "<<" in text and "\n" in text:
+            lines = text.splitlines()
+            body = "\n".join(lines[1:-1] if len(lines) >= 3 else lines[1:]).strip()
+            return json.loads(body)
+        return json.loads(text)
+
     def _run_structured_editor_command(self, stripped_cmd: str) -> dict[str, Any]:
         assert self.file_editor is not None
         try:
             if stripped_cmd.startswith("patchcraft-view "):
                 parts = stripped_cmd.split()
-                path = parts[1]
+                path = parts[1].strip("'\"")
                 start = int(parts[2]) if len(parts) > 2 else 1
                 end = int(parts[3]) if len(parts) > 3 else start + 119
                 return {"output": self.file_editor.view_range(path, start, end), "returncode": 0, "exception_info": ""}
             if stripped_cmd.startswith("patchcraft-edit "):
-                payload = json.loads(stripped_cmd.removeprefix("patchcraft-edit ").strip())
+                payload = self._parse_json_cli_arg(stripped_cmd.removeprefix("patchcraft-edit "))
                 res = self.file_editor.str_replace(payload["path"], payload["old_str"], payload["new_str"])
                 return {"output": res.message, "returncode": 0 if res.ok else 1, "exception_info": ""}
             if stripped_cmd.startswith("patchcraft-apply-batch "):
-                raw_batch = stripped_cmd.removeprefix("patchcraft-apply-batch ").strip()
-                parsed = json.loads(raw_batch)
+                parsed = self._parse_json_cli_arg(stripped_cmd.removeprefix("patchcraft-apply-batch "))
                 edits = parsed.get("edits", []) if isinstance(parsed, dict) else parsed
                 fail_on_syntax = bool(parsed.get("fail_on_syntax_error", True)) if isinstance(parsed, dict) else True
                 batch_res = self.file_editor.apply_batch(edits, fail_on_syntax_error=fail_on_syntax)
@@ -321,7 +340,7 @@ class PatchCraftAgent(DefaultAgent):
             if stripped_cmd == "patchcraft-diff":
                 return {"output": self.file_editor.diff_summary(), "returncode": 0, "exception_info": ""}
             if stripped_cmd.startswith("patchcraft-rollback "):
-                backup_id = stripped_cmd.removeprefix("patchcraft-rollback ").strip()
+                backup_id = stripped_cmd.removeprefix("patchcraft-rollback ").strip().strip("'\"")
                 res = self.file_editor.rollback(backup_id)
                 return {"output": res.message, "returncode": 0 if res.ok else 1, "exception_info": ""}
             return {"output": f"Unknown editor command: {stripped_cmd}", "returncode": 2, "exception_info": ""}
@@ -338,8 +357,7 @@ class PatchCraftAgent(DefaultAgent):
                 return {"output": "[TODO PLAN]\n" + "\n".join(lines), "returncode": 0, "exception_info": ""}
 
             if stripped_cmd.startswith("patchcraft-todo set "):
-                raw = stripped_cmd.removeprefix("patchcraft-todo set ").strip()
-                items_raw = json.loads(raw)
+                items_raw = self._parse_json_cli_arg(stripped_cmd.removeprefix("patchcraft-todo set "))
                 if not isinstance(items_raw, list):
                     raise ValueError("patchcraft-todo set requires a JSON array of TodoItem objects.")
                 self.todo_items = [TodoItem.model_validate(item) for item in items_raw]

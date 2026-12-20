@@ -282,7 +282,15 @@ def parse_mcp_call_command(command: str) -> tuple[str, dict[str, Any]] | None:
     raw_args = (match.group(2) or "").strip()
     if not raw_args:
         return qualified_name, {}
-    parsed = json.loads(raw_args)
+    try:
+        parsed = json.loads(raw_args)
+    except json.JSONDecodeError:
+        if len(raw_args) >= 2 and raw_args[0] == "'" and raw_args[-1] == "'":
+            parsed = json.loads(raw_args[1:-1].replace("'\\''", "'"))
+        elif len(raw_args) >= 2 and raw_args[0] == '"' and raw_args[-1] == '"':
+            parsed = json.loads(raw_args[1:-1].replace('\\"', '"'))
+        else:
+            raise
     if not isinstance(parsed, dict):
         raise ValueError("MCP tool arguments must be a JSON object.")
     return qualified_name, parsed

@@ -95,7 +95,8 @@ def test_patchcraft_agent_batch_edit_diff_and_submission_churn_guard(tmp_path: P
     env = LocalWorkspaceEnvironment(cwd=str(tmp_path), timeout=20)
     model = DeterministicModel(
         outputs=[
-            make_output("Apply atomic batch edit", [{"command": f"patchcraft-apply-batch {batch_payload}"}], cost=0.01),
+            # Verify single-quoted Bash JSON syntax works seamlessly (real LLM behavior)
+            make_output("Apply atomic batch edit", [{"command": f"patchcraft-apply-batch '{batch_payload}'"}], cost=0.01),
             make_output("Inspect diff", [{"command": "patchcraft-diff"}], cost=0.01),
             make_output("Submit", [{"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"}], cost=0.01),
         ]

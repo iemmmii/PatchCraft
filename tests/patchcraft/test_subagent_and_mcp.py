@@ -230,3 +230,13 @@ def test_patchcraft_agent_delegates_to_subagent_and_mcp_tool_search(tmp_path: Pa
     assert EventType.SUBAGENT_FINISHED in event_types
     # Parent cost accumulated subagent cost (0.1*3 + 0.03 + 0.02 = 0.35)
     assert agent.cost == pytest.approx(0.35)
+
+
+def test_parse_mcp_call_command_accepts_bash_single_quoted_json() -> None:
+    from patchcraft.mcp.tool_search import parse_mcp_call_command
+
+    parsed_plain = parse_mcp_call_command('patchcraft-mcp-call github__get_issue {"number": 42}')
+    assert parsed_plain == ("github__get_issue", {"number": 42})
+
+    parsed_quoted = parse_mcp_call_command("patchcraft-mcp-call github__get_issue '{\"number\": 42, \"repo\": \"PatchCraft\"}'")
+    assert parsed_quoted == ("github__get_issue", {"number": 42, "repo": "PatchCraft"})
