@@ -45,6 +45,7 @@ class PatchCraftRedisWorker:
         consumer_name: str = "worker-1",
         checkpoint_store: CheckpointStore | None = None,
         control_plane_url: str | None = None,
+        internal_token: str | None = None,
         local_archive_dir: Path | str | None = None,
         model_factory: Callable[[TaskCommand], Any] | None = None,
         env_factory: Callable[[TaskCommand], Any] | None = None,
@@ -56,7 +57,7 @@ class PatchCraftRedisWorker:
         self.control_plane_url = control_plane_url
         self.local_archive_dir = Path(local_archive_dir) if local_archive_dir else None
         self._checkpoint_store = checkpoint_store or (
-            HttpCheckpointStore(control_plane_url)
+            HttpCheckpointStore(control_plane_url, internal_token=internal_token)
             if control_plane_url
             else LocalFileCheckpointStore(Path("runs/worker_checkpoints"))
         )

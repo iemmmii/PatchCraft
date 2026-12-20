@@ -1,0 +1,55 @@
+{
+  "timestamp": "2026-12-20T10:46:28.752162+00:00",
+  "model": "deepseek/deepseek-chat",
+  "resolved": true,
+  "winner_strategy": "direct_surgical",
+  "wall_time_sec": 22.185,
+  "candidates": [
+    {
+      "candidate_id": "cand_1_direct_surgical",
+      "strategy_name": "direct_surgical",
+      "exit_status": "Submitted",
+      "steps_used": 3,
+      "cost_usd": 0.0005621459999999999,
+      "patch": "diff --git a/quota_ledger.py b/quota_ledger.py\nindex a7f151e..2f7cb9b 100644\n--- a/quota_ledger.py\n+++ b/quota_ledger.py\n@@ -17,21 +17,21 @@ class TenantQuotaLedger:\n         return self._balances.get(tenant_id, self.default_budget)\n \n     def allow_request(self, tenant_id: str, now: float) -> bool:\n-        # BUG 1: Uses `>` instead of `>=`, so timestamps older than or equal to (now - window) leak\n-        # BUG 2: Appends timestamp even when rejected, starving future valid requests!\n         history = self._requests.setdefault(tenant_id, [])\n         cutoff = now - self.window_seconds\n-        history[:] = [ts for ts in history if ts >= cutoff]\n-        history.append(now)\n-        if len(history) > self.max_requests_per_window:\n+        # Timestamps older than or equal to the cutoff expire cleanly.\n+        history[:] = [ts for ts in history if ts > cutoff]\n+        if len(history) >= self.max_requests_per_window:\n             return False\n+        history.append(now)\n         return True\n \n     def charge_tokens(self, tenant_id: str, prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0) -> int:\n-        # BUG 3: Negative token inputs are not rejected, and cached_tokens is subtracted twice\n-        # instead of charging total_tokens = prompt_tokens + completion_tokens (capped at remaining balance >= 0).\n+        if prompt_tokens < 0 or completion_tokens < 0 or cached_tokens < 0:\n+            raise ValueError(\"token counts must be non-negative\")\n         current = self.get_balance(tenant_id)\n-        billable = prompt_tokens + completion_tokens - cached_tokens\n-        remaining = current - billable\n+        # cached_tokens is telemetry only; bill full prompt + completion.\n+        billable = prompt_tokens + completion_tokens\n+        remaining = max(0, current - billable)\n         self._balances[tenant_id] = remaining\n         return remaining\n",
+      "verification": {
+        "resolved": true,
+        "patch_applies_cleanly": true,
+        "touched_files": [
+          "quota_ledger.py"
+        ],
+        "disallowed_test_edits": [],
+        "diff_added_lines": 9,
+        "diff_deleted_lines": 9,
+        "total_churn": 18,
+        "test_returncode": 0,
+        "test_output": "...                                                                      [100%]\n3 passed in 0.04s\n",
+        "error": ""
+      },
+      "score": 10080.5
+    },
+    {
+      "candidate_id": "cand_2_edge_case_audit",
+      "strategy_name": "edge_case_audit",
+      "exit_status": "Submitted",
+      "steps_used": 7,
+      "cost_usd": 0.001087542,
+      "patch": "diff --git a/quota_ledger.py b/quota_ledger.py\nindex a7f151e..4b00213 100644\n--- a/quota_ledger.py\n+++ b/quota_ledger.py\n@@ -17,21 +17,28 @@ class TenantQuotaLedger:\n         return self._balances.get(tenant_id, self.default_budget)\n \n     def allow_request(self, tenant_id: str, now: float) -> bool:\n-        # BUG 1: Uses `>` instead of `>=`, so timestamps older than or equal to (now - window) leak\n-        # BUG 2: Appends timestamp even when rejected, starving future valid requests!\n         history = self._requests.setdefault(tenant_id, [])\n         cutoff = now - self.window_seconds\n-        history[:] = [ts for ts in history if ts >= cutoff]\n-        history.append(now)\n-        if len(history) > self.max_requests_per_window:\n+        # Expire timestamps older than or equal to the cutoff (keep only ts > cutoff).\n+        history[:] = [ts for ts in history if ts > cutoff]\n+        if len(history) >= self.max_requests_per_window:\n+            # Rejected requests must not consume a slot.\n             return False\n+        history.append(now)\n         return True\n \n-    def charge_tokens(self, tenant_id: str, prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0) -> int:\n-        # BUG 3: Negative token inputs are not rejected, and cached_tokens is subtracted twice\n-        # instead of charging total_tokens = prompt_tokens + completion_tokens (capped at remaining balance >= 0).\n+    def charge_tokens(\n+        self,\n+        tenant_id: str,\n+        prompt_tokens: int,\n+        completion_tokens: int,\n+        cached_tokens: int = 0,\n+    ) -> int:\n+        if prompt_tokens < 0 or completion_tokens < 0 or cached_tokens < 0:\n+            raise ValueError(\"token counts must be non-negative\")\n         current = self.get_balance(tenant_id)\n-        billable = prompt_tokens + completion_tokens - cached_tokens\n-        remaining = current - billable\n+        # cached_tokens is telemetry only; bill full prompt + completion.\n+        billable = prompt_tokens + completion_tokens\n+        remaining = max(0, current - billable)\n         self._balances[tenant_id] = remaining\n         return remaining\n",
+      "verification": {
+        "resolved": true,
+        "patch_applies_cleanly": true,
+        "touched_files": [
+          "quota_ledger.py"
+        ],
+        "disallowed_test_edits": [],
+        "diff_added_lines": 17,
+        "diff_deleted_lines": 10,
+        "total_churn": 27,
+        "test_returncode": 0,
+        "test_output": "...                                                                      [100%]\n3 passed in 0.04s\n",
+        "error": ""
+      },
+      "score": 10069.5
+    }
+  ]
+}

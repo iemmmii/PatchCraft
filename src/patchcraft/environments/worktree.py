@@ -85,6 +85,25 @@ class GitWorktreeManager:
                 files.append(path_part)
         return files
 
+    @staticmethod
+    def _is_build_artifact(rel_path: str) -> bool:
+        norm = rel_path.replace("\\", "/")
+        parts = set(norm.split("/"))
+        ignored_dirs = {
+            "__pycache__",
+            ".pytest_cache",
+            ".mypy_cache",
+            ".ruff_cache",
+            ".patchcraft_backups",
+            "node_modules",
+            "target",
+        }
+        if parts & ignored_dirs:
+            return True
+        if norm.startswith(".patchcraft_"):
+            return True
+        return norm.endswith((".pyc", ".pyo", ".class", ".o", ".tmp"))
+
     def export_patch(self, worktree_path: Path | str, *, include_untracked: bool = True) -> str:
         """Export a clean unified git diff against HEAD suitable for SWE-bench or PR submission."""
         wt = Path(worktree_path).resolve()
@@ -92,7 +111,7 @@ class GitWorktreeManager:
             untracked = self._run_git(["ls-files", "--others", "--exclude-standard"], cwd=wt).stdout.splitlines()
             for rel in untracked:
                 rel_clean = rel.strip()
-                if rel_clean and not rel_clean.startswith(".patchcraft_"):
+                if rel_clean and not self._is_build_artifact(rel_clean):
                     self._run_git(["add", "-N", "--", rel_clean], cwd=wt)
         diff_res = self._run_git(["diff", "HEAD"], cwd=wt)
         return diff_res.stdout

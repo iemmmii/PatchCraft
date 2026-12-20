@@ -22,6 +22,7 @@ from patchcraft.contracts.checkpoint import (
     RunMetrics,
     TaskStatus,
     TodoItem,
+    TodoStatus,
 )
 from patchcraft.contracts.command import ApprovalDecision, PolicyConfig
 from patchcraft.contracts.events import AgentEvent, EventType
@@ -283,6 +284,59 @@ class PatchCraftAgent(DefaultAgent):
         except Exception as exc:
             return {"output": f"[EDITOR ERROR] {exc}", "returncode": 1, "exception_info": str(exc)}
 
+    def _run_todo_command(self, stripped_cmd: str) -> dict[str, Any]:
+        """Manage persistent CheckpointState.todo_items (`patchcraft-todo set|update|list`)."""
+        try:
+            if stripped_cmd == "patchcraft-todo list":
+                if not self.todo_items:
+                    return {"output": "[TODO PLAN] (empty)", "returncode": 0, "exception_info": ""}
+                lines = [f"- [{t.status.value}] ({t.id}) {t.content}" for t in self.todo_items]
+                return {"output": "[TODO PLAN]\n" + "\n".join(lines), "returncode": 0, "exception_info": ""}
+
+            if stripped_cmd.startswith("patchcraft-todo set "):
+                raw = stripped_cmd.removeprefix("patchcraft-todo set ").strip()
+                items_raw = json.loads(raw)
+                if not isinstance(items_raw, list):
+                    raise ValueError("patchcraft-todo set requires a JSON array of TodoItem objects.")
+                self.todo_items = [TodoItem.model_validate(item) for item in items_raw]
+                self._emit_todo_progress()
+                lines = [f"- [{t.status.value}] ({t.id}) {t.content}" for t in self.todo_items]
+                return {"output": f"[TODO PLAN UPDATED: {len(self.todo_items)} items]\n" + "\n".join(lines), "returncode": 0, "exception_info": ""}
+
+            if stripped_cmd.startswith("patchcraft-todo update "):
+                parts = stripped_cmd.removeprefix("patchcraft-todo update ").strip().split()
+                if len(parts) < 2:
+                    raise ValueError("Usage: patchcraft-todo update <id> <pending|in_progress|done|blocked>")
+                item_id, new_status_raw = parts[0], parts[1]
+                new_status = TodoStatus(new_status_raw)
+                matched = False
+                for item in self.todo_items:
+                    if item.id == item_id:
+                        item.status = new_status
+                        matched = True
+                        break
+                if not matched:
+                    raise KeyError(f"Todo item '{item_id}' not found.")
+                self._emit_todo_progress()
+                lines = [f"- [{t.status.value}] ({t.id}) {t.content}" for t in self.todo_items]
+                return {"output": f"[TODO UPDATED: {item_id} -> {new_status.value}]\n" + "\n".join(lines), "returncode": 0, "exception_info": ""}
+
+            return {"output": f"Unknown todo command: {stripped_cmd}", "returncode": 2, "exception_info": ""}
+        except Exception as exc:
+            return {"output": f"[TODO ERROR] {exc}", "returncode": 1, "exception_info": str(exc)}
+
+    def _emit_todo_progress(self) -> None:
+        done_count = sum(1 for t in self.todo_items if t.status == TodoStatus.DONE)
+        self.emit_event(
+            EventType.METRIC_UPDATE,
+            {
+                "kind": "todo_plan",
+                "total_todos": len(self.todo_items),
+                "completed_todos": done_count,
+                "todo_items": [t.model_dump(mode="json") for t in self.todo_items],
+            },
+        )
+
     def query(self) -> dict:
         message = super().query()
         self._update_token_metrics(message)
@@ -371,6 +425,12 @@ class PatchCraftAgent(DefaultAgent):
                 except Exception as exc:
                     self.emit_event(EventType.TOOL_RESULT, {"tool_name": "mcp_call", "returncode": 1, "error": str(exc)})
                     outputs.append({"output": f"[MCP CALL ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
+                continue
+
+            # Stage 1 M4: Intercept persistent Todo execution planner (`patchcraft-todo set|update|list`)
+            if command.strip() == "patchcraft-todo list" or command.strip().startswith("patchcraft-todo "):
+                todo_out = self._run_todo_command(command.strip())
+                outputs.append(todo_out)
                 continue
 
             # Stage 1 M4: Intercept StructuredFileEditor virtual commands (patchcraft-view / edit / rollback)

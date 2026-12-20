@@ -39,6 +39,10 @@ def test_git_worktree_isolates_edits_exports_unified_patch_and_cleans_up(tmp_pat
             "from calculator import add\n\ndef test_add():\n    assert add(2, 3) == 5\n",
             encoding="utf-8",
         )
+        # Build artifacts like __pycache__/*.pyc must NEVER pollute exported patches
+        pycache = wt.worktree_path / "__pycache__"
+        pycache.mkdir(exist_ok=True)
+        (pycache / "test_calc.cpython-313.pyc").write_bytes(b"\x00\x01fake-pyc")
 
         # Primary checkout remains completely untouched!
         assert "return a - b" in (repo_dir / "calculator.py").read_text(encoding="utf-8")
@@ -53,6 +57,7 @@ def test_git_worktree_isolates_edits_exports_unified_patch_and_cleans_up(tmp_pat
         assert "-    return a - b" in patch
         assert "+    return a + b" in patch
         assert "diff --git a/test_calc.py b/test_calc.py" in patch
+        assert "__pycache__" not in patch
 
     # After context exit, worktree directory is removed and main repo is pristine
     assert not wt.worktree_path.exists()

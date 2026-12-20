@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import requests
@@ -15,6 +16,7 @@ class HttpCheckpointStore:
         base_url: str,
         *,
         auth_token: str | None = None,
+        internal_token: str | None = None,
         timeout_sec: int = 15,
         session: Any | None = None,
     ) -> None:
@@ -24,6 +26,9 @@ class HttpCheckpointStore:
         self._headers: dict[str, str] = {"Content-Type": "application/json"}
         if auth_token:
             self._headers["Authorization"] = f"Bearer {auth_token}"
+        effective_internal = internal_token if internal_token is not None else os.getenv("PATCHCRAFT_INTERNAL_TOKEN")
+        if effective_internal:
+            self._headers["X-Craft-Internal-Token"] = effective_internal
 
     def save(self, state: CheckpointState) -> str:
         url = f"{self.base_url}/internal/tasks/{state.task_id}/checkpoints"

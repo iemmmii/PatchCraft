@@ -43,6 +43,11 @@ def worker(
         envvar="PATCHCRAFT_CONSUMER_NAME",
         help="Unique Redis consumer name",
     ),
+    internal_token: str | None = typer.Option(
+        None,
+        envvar="PATCHCRAFT_INTERNAL_TOKEN",
+        help="Optional X-Craft-Internal-Token shared secret for CraftRuntime /internal/** endpoints",
+    ),
 ) -> None:
     """Start a stateless PatchCraft Redis Stream worker connected to CraftRuntime."""
     import time
@@ -55,6 +60,7 @@ def worker(
     w = PatchCraftRedisWorker(
         redis_client=client,
         control_plane_url=control_plane_url,
+        internal_token=internal_token,
         consumer_name=consumer_name,
     )
     while True:
