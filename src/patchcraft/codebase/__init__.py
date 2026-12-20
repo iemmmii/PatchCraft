@@ -15,17 +15,21 @@ from patchcraft.codebase.repo_map import (
     extract_python_outline,
 )
 from patchcraft.codebase.search import CodebaseSearchIndex, ReferenceHit, SymbolHit
+from patchcraft.codebase.test_selector import AffectedTestSelector, SelectedTest, TestSelectionResult
 from patchcraft.codebase.treesitter_extractor import extract_with_treesitter, is_treesitter_available
 
 __all__ = [
+    "AffectedTestSelector",
     "CodebaseSearchIndex",
     "DiagnosticIssue",
     "FileOutline",
     "ReferenceHit",
     "RepoMapConfig",
     "RepoMapGenerator",
+    "SelectedTest",
     "SymbolDef",
     "SymbolHit",
+    "TestSelectionResult",
     "check_python_syntax",
     "check_syntax",
     "check_treesitter_syntax",

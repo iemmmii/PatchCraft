@@ -105,6 +105,24 @@ def find_symbol(
         typer.echo(CodebaseSearchIndex.format_references(found_refs, symbol))
 
 
+@app.command(name="select-tests")
+def select_tests(
+    path: str = typer.Argument(".", help="Repository root directory"),
+    changed: list[str] = typer.Option(
+        [],
+        "--changed",
+        "-c",
+        help="Changed relative file path(s) (defaults to current git status)",
+    ),
+) -> None:
+    """Compute AST-impacted targeted test files and minimal pytest/Maven verification commands."""
+    from patchcraft.codebase import AffectedTestSelector
+
+    selector = AffectedTestSelector(path)
+    res = selector.select(changed if changed else None)
+    typer.echo(res.format_text())
+
+
 @app.command(name="verify-patch")
 def verify_patch(
     repo: str = typer.Argument(..., help="Target Git repository path"),

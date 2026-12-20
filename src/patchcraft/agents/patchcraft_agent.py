@@ -15,6 +15,7 @@ from minisweagent.exceptions import FormatError, InterruptAgentFlow, Submitted
 from patchcraft.checkpoint.store import CheckpointStore
 from patchcraft.codebase.repo_map import RepoMapConfig, RepoMapGenerator
 from patchcraft.codebase.search import CodebaseSearchIndex
+from patchcraft.codebase.test_selector import AffectedTestSelector
 from patchcraft.context.externalizer import (
     ExternalizerConfig,
     OutputExternalizer,
@@ -127,6 +128,9 @@ class PatchCraftAgent(DefaultAgent):
         )
         self.codebase_search: CodebaseSearchIndex | None = (
             CodebaseSearchIndex(editor_root) if editor_root else None
+        )
+        self.test_selector: AffectedTestSelector | None = (
+            AffectedTestSelector(editor_root) if editor_root else None
         )
         self.submission_guard: SubmissionGuard | None = (
             SubmissionGuard(editor_root, self.config.submission_guard)
@@ -467,7 +471,25 @@ class PatchCraftAgent(DefaultAgent):
                     outputs.append({"output": f"[MCP CALL ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
                 continue
 
-            # Stage 1 M4: Intercept Tree-sitter symbol definition & reference navigation
+            # Stage 1 M4: Intercept Tree-sitter symbol definition, reference navigation & affected test selector
+            if self.test_selector is not None and (
+                command.strip() == "patchcraft-select-tests"
+                or command.strip().startswith("patchcraft-select-tests ")
+            ):
+                arg_str = command.strip().removeprefix("patchcraft-select-tests").strip()
+                explicit = [tok.strip("'\"") for tok in arg_str.split() if tok.strip()] if arg_str else None
+                sel = self.test_selector.select(explicit)
+                self.emit_event(
+                    EventType.TOOL_CALL,
+                    {
+                        "tool_name": "select_tests",
+                        "changed_count": len(sel.changed_files),
+                        "selected_count": len(sel.selected_tests),
+                    },
+                )
+                outputs.append({"output": sel.format_text(), "returncode": 0, "exception_info": ""})
+                continue
+
             if self.codebase_search is not None and command.strip().startswith(("patchcraft-find-symbol ", "patchcraft-find-refs ")):
                 stripped = command.strip()
                 if stripped.startswith("patchcraft-find-symbol "):
