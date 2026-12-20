@@ -53,11 +53,14 @@ def test_structured_file_editor_rejects_ambiguous_edits_and_escape_paths(tmp_pat
     assert amb.ok is False
     assert "matched 2 times" in amb.message
 
-    # Unclosed brace diagnostic for Java
+    # Unclosed brace diagnostic for Java (Tree-sitter AST or fallback delimiter check)
     bad_java = editor.str_replace("Order.java", "void a() { int x = 1; }", "void a() { int x = 1;")
     assert bad_java.ok is True
-    assert len(bad_java.diagnostics) == 1
-    assert "Unclosed delimiter" in bad_java.diagnostics[0].message
+    assert len(bad_java.diagnostics) >= 1
+    assert any(
+        any(tok in d.message for tok in ("Java syntax error", "Missing expected java token", "Unclosed delimiter"))
+        for d in bad_java.diagnostics
+    )
 
     with pytest.raises(PermissionError):
         editor.str_replace("../outside.py", "a", "b")

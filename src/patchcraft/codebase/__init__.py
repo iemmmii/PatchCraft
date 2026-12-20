@@ -1,4 +1,10 @@
-from patchcraft.codebase.diagnostics import DiagnosticIssue, check_python_syntax, format_diagnostics
+from patchcraft.codebase.diagnostics import (
+    DiagnosticIssue,
+    check_python_syntax,
+    check_syntax,
+    check_treesitter_syntax,
+    format_diagnostics,
+)
 from patchcraft.codebase.repo_map import (
     FileOutline,
     RepoMapConfig,
@@ -17,6 +23,8 @@ __all__ = [
     "RepoMapGenerator",
     "SymbolDef",
     "check_python_syntax",
+    "check_syntax",
+    "check_treesitter_syntax",
     "extract_go_outline",
     "extract_java_outline",
     "extract_python_outline",

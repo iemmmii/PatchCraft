@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from patchcraft.codebase.diagnostics import check_python_syntax
+from patchcraft.codebase.diagnostics import check_syntax
 from patchcraft.eval.verifier import is_test_path
 
 
@@ -87,14 +87,12 @@ class SubmissionGuard:
 
         if self.config.check_python_syntax:
             for rel in touched:
-                if not rel.endswith(".py"):
-                    continue
                 abs_path = self.workspace_root / rel
                 if not abs_path.is_file():
                     continue
-                diags = check_python_syntax(abs_path)
+                diags = check_syntax(abs_path)
                 for diag in diags:
-                    issues.append(f"Python syntax error in {rel}:{diag.line}: {diag.message}")
+                    issues.append(f"Syntax error in {rel}:{diag.line}: {diag.message}")
 
         return SubmissionVerdict(
             allowed=len(issues) == 0,

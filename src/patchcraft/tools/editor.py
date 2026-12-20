@@ -5,7 +5,13 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from patchcraft.codebase.diagnostics import DiagnosticIssue, check_python_syntax, format_diagnostics
+from patchcraft.codebase.diagnostics import (
+    DiagnosticIssue,
+    check_python_syntax,
+    check_syntax,
+    check_treesitter_syntax,
+    format_diagnostics,
+)
 
 
 @dataclass(frozen=True)
@@ -193,8 +199,9 @@ class StructuredFileEditor:
 
     def _run_diagnostics(self, target: Path) -> list[DiagnosticIssue]:
         suffix = target.suffix.lower()
-        if suffix == ".py":
-            return check_python_syntax(target)
         if suffix == ".java":
+            ts_issues = check_treesitter_syntax(target, "java")
+            if ts_issues is not None:
+                return ts_issues
             return check_java_basic_syntax(target)
-        return []
+        return check_syntax(target)
