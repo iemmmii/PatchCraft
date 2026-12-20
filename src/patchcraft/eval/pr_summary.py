@@ -9,8 +9,17 @@ from patchcraft.codebase.treesitter_extractor import extract_with_treesitter
 from patchcraft.eval.trajectory import TrajectoryReport
 from patchcraft.eval.verifier import PatchVerificationResult, parse_diff_stats
 
-_HUNK_LINE_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_HUNK_LINE_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@(?:\s+(.*))?$")
 _DIFF_FILE_RE = re.compile(r"^diff --git a/(.+?) b/(.+?)$")
+_DIFF_SYM_PATTERNS = (
+    re.compile(r"^[ +]\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\("),
+    re.compile(r"^[ +]\s*(?:export\s+)?(?:class|interface|enum|record)\s+([A-Za-z_]\w*)"),
+    re.compile(r"^[ +]\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\("),
+    re.compile(
+        r"^[ +]\s*(?:public|protected|private)\s+(?:static\s+)?(?:final\s+|synchronized\s+)*"
+        r"(?:<[^>]+>\s+)?[\w.<>\[\], ?]+\s+([a-zA-Z_]\w*)\s*\("
+    ),
+)
 
 
 class ChangedFileSummary(BaseModel):
@@ -72,16 +81,17 @@ class PrReportGenerator:
     """Combines unified diff hunks, Tree-sitter AST symbol ranges, verification results, and trajectory telemetry."""
 
     @staticmethod
-    def _parse_per_file_hunks(patch_text: str) -> dict[str, tuple[int, int, list[tuple[int, int]]]]:
-        stats: dict[str, tuple[int, int, list[tuple[int, int]]]] = {}
+    def _parse_per_file_hunks(patch_text: str) -> dict[str, tuple[int, int, list[tuple[int, int]], list[str]]]:
+        stats: dict[str, tuple[int, int, list[tuple[int, int]], list[str]]] = {}
         current_file: str | None = None
         added = 0
         deleted = 0
         ranges: list[tuple[int, int]] = []
+        diff_syms: list[str] = []
 
         def _flush() -> None:
             if current_file is not None:
-                stats[current_file] = (added, deleted, list(ranges))
+                stats[current_file] = (added, deleted, list(ranges), list(diff_syms))
 
         for line in patch_text.splitlines():
             fm = _DIFF_FILE_RE.match(line)
@@ -91,6 +101,7 @@ class PrReportGenerator:
                 added = 0
                 deleted = 0
                 ranges = []
+                diff_syms = []
                 continue
             if current_file is None:
                 continue
@@ -102,6 +113,13 @@ class PrReportGenerator:
                 continue
             if line.startswith("+++ ") or line.startswith("--- "):
                 continue
+            for pat in _DIFF_SYM_PATTERNS:
+                sm = pat.match(line)
+                if sm:
+                    name = sm.group(1)
+                    if name not in ("if", "for", "while", "switch", "catch") and name not in diff_syms:
+                        diff_syms.append(name)
+                    break
             if line.startswith("+"):
                 added += 1
             elif line.startswith("-"):
@@ -158,8 +176,8 @@ class PrReportGenerator:
 
         file_summaries: list[ChangedFileSummary] = []
         for rel in touched:
-            add_n, del_n, ranges = per_file.get(rel, (0, 0, []))
-            syms = self._find_symbols_for_ranges(root_path, rel, ranges)
+            add_n, del_n, ranges, diff_syms = per_file.get(rel, (0, 0, [], []))
+            syms = self._find_symbols_for_ranges(root_path, rel, ranges) or diff_syms
             file_summaries.append(
                 ChangedFileSummary(
                     rel_path=rel,

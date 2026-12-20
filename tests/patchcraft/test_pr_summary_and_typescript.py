@@ -62,6 +62,10 @@ def test_pr_report_generator_attributes_ast_symbols_and_cli_renders_markdown(tmp
     assert "OrderService.java" in cli_res.stdout
     assert "cancelOrder" in cli_res.stdout
 
+    # Diff-only fallback (no --repo checkout) still attributes method signatures from diff hunks
+    offline_report = PrReportGenerator().generate(diff_text, title="Offline Diff")
+    assert "cancelOrder" in offline_report.files[0].impacted_symbols
+
 
 def test_typescript_multifile_treesitter_batch_rollback_and_test_selector(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
