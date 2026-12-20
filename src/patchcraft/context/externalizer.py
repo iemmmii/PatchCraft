@@ -139,6 +139,23 @@ class OutputExternalizer:
         return compacted, ref
 
 
+def build_local_workspace_file_writer(workspace_root: Path | str) -> Callable[[str, str], None]:
+    """Create a sandbox_writer callback that persists externalized outputs inside a local workspace directory."""
+    root = Path(workspace_root).resolve()
+
+    def _write(path_in_sandbox: str, content: str) -> None:
+        rel = path_in_sandbox.lstrip("/\\")
+        target = (root / rel).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(f"Refusing to write externalized output outside workspace root: {path_in_sandbox}") from exc
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    return _write
+
+
 def build_sandbox_file_writer(env: Any) -> Callable[[str, str], None]:
     """Create a sandbox_writer callback that safely writes UTF-8 text into a container via base64."""
 

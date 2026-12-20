@@ -136,3 +136,41 @@ def test_hierarchical_context_manager_preserves_prefix_and_recent_turns(tmp_path
     compact_events = [e for e in sink.events if e.event_type == EventType.CONTEXT_COMPACTED]
     assert len(compact_events) == 1
     assert compact_events[0].payload["tokens_saved"] > 0
+
+
+def test_local_workspace_externalizer_persists_readable_output_file(tmp_path: Path) -> None:
+    import sys
+    from patchcraft.environments.local_workspace import LocalWorkspaceEnvironment
+
+    big_file = tmp_path / "big.log"
+    big_file.write_text("\n".join(f"line_{i:04d} payload" for i in range(1, 201)) + "\n", encoding="utf-8")
+
+    env = LocalWorkspaceEnvironment(cwd=str(tmp_path), timeout=20)
+    read_cmd = f'"{sys.executable}" -c "print(open(\'big.log\').read())"'
+    model = DeterministicModel(
+        outputs=[
+            make_output("Read big file", [{"command": read_cmd}], cost=0.01),
+            make_output(
+                "Inspect externalized slice & submit",
+                [{"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"}],
+                cost=0.01,
+            ),
+        ]
+    )
+    agent = PatchCraftAgent(
+        model=model,
+        env=env,
+        task_id="local_ext_test",
+        externalizer=ExternalizerConfig(max_chars=500, max_lines=30, head_lines=5, tail_lines=5),
+        system_template="sys",
+        instance_template="{{ task }}",
+        context={"context_class": "full"},
+    )
+    res = agent.run("inspect big.log")
+    assert res["exit_status"] == "Submitted"
+    assert len(agent.externalized_outputs) == 1
+    ref = next(iter(agent.externalized_outputs.values()))
+    assert ref.path_in_sandbox.startswith(".patchcraft_outputs/")
+    saved_file = tmp_path / ref.path_in_sandbox
+    assert saved_file.is_file()
+    assert "line_0100 payload" in saved_file.read_text(encoding="utf-8")

@@ -48,7 +48,7 @@ PatchCraft/
 │       ├── tools/                  # StructuredFileEditor (unique match + rollback + diagnostics)
 │       └── worker/                 # Stateless PatchCraftRedisWorker
 ├── Dockerfile                      # Production Python 3.12-slim distributed worker image
-└── tests/patchcraft/               # 50 deterministic unit, Tree-sitter AST/Diagnostics/SymbolSearch, Java 17 Holdout Harness, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
+└── tests/patchcraft/               # 51 deterministic unit, Tree-sitter AST/Diagnostics/SymbolSearch, Java 17 Holdout Harness, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
 ```
 
 ---

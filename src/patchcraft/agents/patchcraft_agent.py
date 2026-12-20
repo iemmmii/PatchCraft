@@ -15,7 +15,13 @@ from minisweagent.exceptions import FormatError, InterruptAgentFlow, Submitted
 from patchcraft.checkpoint.store import CheckpointStore
 from patchcraft.codebase.repo_map import RepoMapConfig, RepoMapGenerator
 from patchcraft.codebase.search import CodebaseSearchIndex
-from patchcraft.context.externalizer import ExternalizerConfig, OutputExternalizer, build_sandbox_file_writer
+from patchcraft.context.externalizer import (
+    ExternalizerConfig,
+    OutputExternalizer,
+    build_local_workspace_file_writer,
+    build_sandbox_file_writer,
+)
+from patchcraft.environments.local_workspace import LocalWorkspaceEnvironment
 from patchcraft.contracts.checkpoint import (
     CheckpointState,
     ExternalizedOutputRef,
@@ -138,6 +144,10 @@ class PatchCraftAgent(DefaultAgent):
             self._sandbox_writer: Callable[[str, str], None] | None = sandbox_writer
         elif isinstance(env, DockerEnvironment):
             self._sandbox_writer = build_sandbox_file_writer(env)
+        elif isinstance(env, LocalWorkspaceEnvironment):
+            if self.output_externalizer.config.storage_dir_in_sandbox == "/tmp/patchcraft_outputs":
+                self.output_externalizer.config.storage_dir_in_sandbox = ".patchcraft_outputs"
+            self._sandbox_writer = build_local_workspace_file_writer(env.config.cwd)
         else:
             self._sandbox_writer = None
 

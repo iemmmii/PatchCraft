@@ -72,9 +72,15 @@ class ReadOnlyEnvironmentWrapper:
 
     def evaluate_command(self, command: str) -> PolicyEvaluation:
         stripped = command.strip()
-        # Allow the explicit submission marker echo without triggering redirect/mutating rules
-        if stripped.startswith("echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"):
-            return PolicyEvaluation(verdict=PolicyVerdict.ALLOW)
+        # Allow pure submission markers without opening a shell-chaining bypass (e.g. `echo COMPLETE_...; rm -rf /`)
+        lines = stripped.splitlines()
+        if lines and re.fullmatch(r"echo\s+['\"]?COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT['\"]?", lines[0].strip()):
+            if len(lines) == 1:
+                return PolicyEvaluation(verdict=PolicyVerdict.ALLOW)
+            trailing = "\n".join(lines[1:])
+            # Sanitize harmless prose arrows (`->`) while still blocking mutating commands or redirections
+            sanitized_trailing = trailing.replace("->", " to ")
+            return self._guard.evaluate(sanitized_trailing)
         return self._guard.evaluate(command)
 
     def execute(self, action: dict, cwd: str = "") -> dict[str, Any]:
