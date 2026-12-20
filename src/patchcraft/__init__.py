@@ -68,6 +68,7 @@ from patchcraft.subagent import (
     ExplorationSubagentRunner,
     ReadOnlyEnvironmentWrapper,
 )
+from patchcraft.tools import EditResult, StructuredFileEditor
 from patchcraft.worker import PatchCraftRedisWorker
 
 __all__ = [
@@ -89,6 +90,7 @@ __all__ = [
     "DoomLoopConfig",
     "DoomLoopDetector",
     "DoomLoopTrigger",
+    "EditResult",
     "EvalTask",
     "EventSink",
     "EventType",
@@ -125,6 +127,7 @@ __all__ = [
     "RepoMapGenerator",
     "RunMetrics",
     "SEARCH_MCP_TOOLS_SCHEMA",
+    "StructuredFileEditor",
     "SymbolDef",
     "TaskCommand",
     "TaskEvalResult",

@@ -17,7 +17,8 @@ It is designed as **Project 1 (Python Agent Execution Kernel)** of a dual-projec
 | **Context Engineering** | `context/externalizer.py`, `context/hierarchical.py` | Externalizes oversized tool logs (`>4000` chars / `>120` lines) with Python/Java error highlights + `sed -n` pointers; KV-Cache friendly hierarchical compaction preserving static prefix & rolling verbatim recent turns. |
 | **Codebase Awareness & Guardrails** | `codebase/repo_map.py`, `guards/doom_loop.py` | Aider-inspired PageRank structural `<repo_map>` supporting both **Python (AST)** and **Java** with Issue-mention boost; `DoomLoopDetector` catching repeated commands, `A-B-A-B` oscillations, and normalized error loops. |
 | **Subagent & MCP Progressive Discovery** | `subagent/explorer.py`, `mcp/tool_search.py` | Read-only isolated exploration subagents (sync & parallel) preventing context pollution; BM25 `ToolSearchRegistry` with lazy schema activation & JSON Schema validation to slash prompt schema tokens. |
-| **Ablation Evaluation Harness** | `eval/runner.py` | Built-in `v0_baseline` -> `v3_full` ablation runner generating JSON metrics & Markdown delta tables (`Resolve Rate`, `Avg Steps`, `Avg Tokens`, `Cache Hit Rate`, `P95 Latency`). |
+| **Safe Editing & Diagnostics** | `tools/editor.py`, `codebase/diagnostics.py` | Unique-match `StructuredFileEditor` with workspace escape protection, pre-edit `.patchcraft_backups/` rollback, and instant Python/Java syntax diagnostics. |
+| **Ablation & SWE-bench Harness** | `eval/runner.py`, `eval/swebench_adapter.py` | Built-in `v0_baseline -> v3_full` ablation runner + HuggingFace `SWE-bench_Lite` / `Multi-SWE-bench` stratified loader & official `preds.json` exporter. |
 
 ---
 
@@ -73,19 +74,23 @@ Copy-Item .env.example .env
 
 ---
 
-## Live DeepSeek Ablation Results (`docs/eval_runs/deepseek_live/`)
+## Live DeepSeek 4-Profile Ablation Results (`docs/eval_runs/deepseek_4profile/`)
 
-Evaluated live on **DeepSeek (`deepseek-chat`)** across a 5-task Python + Java 17 multi-file bug-fixing benchmark (including 25–30 file multi-module repositories with noisy test logs):
+Evaluated live on **DeepSeek (`deepseek-chat`)** across a 6-task Python + Java 17 multi-file benchmark (including 25–30 file multi-module repositories and a blind-symptom noisy-log CI failure):
 
-| Profile | Description | Resolve Rate | Avg Steps | Avg Tokens | Δ Tokens | Avg Cost ($) | P95 Time (s) |
+| Profile | Description | Resolve Rate | Avg Steps | Avg Tokens | Cache Hit | Avg Cost ($) | P95 Time (s) |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `v0_baseline` | Upstream `mini-swe-agent` `DefaultAgent` (full history) | 5/5 (100.0%) | 6.2 | 10,019 | — | $0.0007 | 11.0 |
-| `v3_full` | `PatchCraftAgent` (+ adaptive RepoMap, Output Externalizer, Hierarchical Compaction, Doom Loop, Subagent) | 5/5 (100.0%) | **3.8 (-38.7%)** | **5,450** | **-45.6%** | **$0.0005** | **7.1 (-35.5%)** |
+| `v0_baseline` | Upstream `mini-swe-agent` `DefaultAgent` (full history) | 6/6 (100.0%) | 4.3 | 5,477 | 73.4% | $0.0005 | 7.0 |
+| `v1_context` | `+ Output Externalization & KV-Cache Hierarchical Compaction` | 6/6 (100.0%) | 4.3 | 5,516 | 73.7% | $0.0005 | 6.6 |
+| `v2_codebase_guard` | `+ Adaptive PageRank RepoMap & Doom Loop Detector` | 6/6 (100.0%) | **3.7** | 6,018 | 73.8% | $0.0005 | 5.5 |
+| `v3_full` | `+ Read-Only Exploration Subagent & MCP Tool Search` | **6/6 (100.0%)** | **3.8** | 6,689 | **81.0% (+7.6 pp)** | **$0.0004 (-20%)** | **5.3 (-24.3%)** |
+
+> **Key Engineering Finding**: On multi-module repos, static `<repo_map>` adds modest prompt prefix tokens, yet **real dollar cost drops 20% and P95 latency drops 24.3%** because prefix-cache-friendly design lifts DeepSeek KV-Cache hit rate to **81.0%** (up to 90% on 30-file repos) while reducing exploration turns and externalizing 25KB+ failing test logs.
 
 Reproduce anytime via:
 
 ```powershell
-.\.venv\Scripts\python -m patchcraft.eval.live_deepseek_bench --output-dir docs/eval_runs/deepseek_live
+.\.venv\Scripts\python -m patchcraft.eval.live_deepseek_bench --output-dir docs/eval_runs/deepseek_4profile
 ```
 
 ---

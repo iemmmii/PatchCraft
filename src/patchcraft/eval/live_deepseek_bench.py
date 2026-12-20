@@ -355,6 +355,48 @@ LIVE_FIXTURES: dict[str, dict[str, Any]] = {
             ),
         },
     },
+    "py__blind_symptom_noisy_pipeline_006": {
+        "language": "python",
+        "difficulty": "hard",
+        "problem_statement": (
+            "Production CI is failing on `python -m pytest -s -v` with a checksum mismatch error in the data pipeline, "
+            "but the bug report does NOT specify which module is broken. "
+            "Run the test suite to diagnose the failure, locate the broken implementation across the 30+ modules, fix it, "
+            "and verify `python -m pytest -s -v` passes."
+        ),
+        "verify_command": "python -m pytest -q",
+        "extra_python_modules": 28,
+        "files": {
+            "services/__init__.py": "",
+            "services/pipeline/__init__.py": "",
+            "services/pipeline/normalizer.py": (
+                "def normalize_record(row: dict[str, str]) -> str:\n"
+                "    # BUG: forgets to strip whitespace and sorts keys in reverse instead of ascending\n"
+                "    parts = [f'{k}={v}' for k, v in sorted(row.items(), reverse=True)]\n"
+                "    return '&'.join(parts)\n"
+            ),
+            "services/pipeline/signer.py": (
+                "import hashlib\n"
+                "from services.pipeline.normalizer import normalize_record\n\n"
+                "def sign_payload(row: dict[str, str], secret: str) -> str:\n"
+                "    canonical = normalize_record(row)\n"
+                "    return hashlib.sha256(f'{canonical}|{secret}'.encode('utf-8')).hexdigest()\n"
+            ),
+            "tests/test_pipeline_signature.py": (
+                "import hashlib\n"
+                "from services.pipeline.signer import sign_payload\n\n"
+                "def test_canonical_signature_strips_and_sorts_ascending():\n"
+                "    for i in range(180):\n"
+                "        print(f'2026-12-20T11:00:{i%60:02d}Z INFO [pipeline-ingest] worker={i%8} shard={i:04d} event=PRECHECK_OK latency_ms={12+(i%7)} bytes=4096')\n"
+                "    payload = {'b': ' 2 ', 'a': '1 '}\n"
+                "    got = sign_payload(payload, 'sec')\n"
+                "    expected = hashlib.sha256(b'a=1&b=2|sec').hexdigest()\n"
+                "    for i in range(180):\n"
+                "        print(f'2026-12-20T11:01:{i%60:02d}Z INFO [pipeline-flush] batch={i:04d} metric_flush=OK queue_depth=0')\n"
+                "    assert got == expected, f'AssertionError: canonical digest mismatch: expected sha256(a=1&b=2|sec)={expected[:12]} got={got[:12]}'\n"
+            ),
+        },
+    },
 }
 
 SYSTEM_PROMPT = """\
@@ -436,7 +478,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run live DeepSeek ablation benchmark for PatchCraft.")
     parser.add_argument("--output-dir", default="docs/eval_runs/deepseek_live", help="Output directory for report")
     parser.add_argument("--max-steps", type=int, default=15, help="Max steps per task")
-    parser.add_argument("--profiles", nargs="+", default=["v0_baseline", "v3_full"], help="Profiles to compare")
+    parser.add_argument(
+        "--profiles",
+        nargs="+",
+        default=["v0_baseline", "v1_context", "v2_codebase_guard", "v3_full"],
+        help="Profiles to compare",
+    )
     args = parser.parse_args()
 
     env_file = Path(__file__).resolve().parents[3] / ".env"
@@ -461,9 +508,23 @@ def main() -> None:
             description="Upstream mini-swe-agent DefaultAgent (full history, no PatchCraft upgrades)",
             use_upstream_baseline=True,
         ),
+        "v1_context": AblationProfile(
+            name="v1_context",
+            description="+ Output Externalization & KV-Cache Hierarchical Compaction",
+            enable_output_externalization=True,
+            enable_hierarchical_context=True,
+        ),
+        "v2_codebase_guard": AblationProfile(
+            name="v2_codebase_guard",
+            description="+ Adaptive PageRank RepoMap & Doom Loop Detector",
+            enable_output_externalization=True,
+            enable_hierarchical_context=True,
+            enable_repo_map=True,
+            enable_doom_loop_detection=True,
+        ),
         "v3_full": AblationProfile(
             name="v3_full",
-            description="PatchCraftAgent (+ RepoMap, Output Externalizer, Hierarchical Compaction, Doom Loop, Subagent)",
+            description="+ Read-Only Exploration Subagent & MCP Progressive Tool Search",
             enable_output_externalization=True,
             enable_hierarchical_context=True,
             enable_repo_map=True,
@@ -532,11 +593,15 @@ def main() -> None:
                         externalizer=ExternalizerConfig(max_chars=3500, max_lines=100),
                         enable_doom_loop_detection=profile.enable_doom_loop_detection,
                         enable_subagent=profile.enable_subagent,
-                        context={
-                            "context_class": "patchcraft.context.hierarchical.HierarchicalContextManager",
-                            "threshold": 0.65,
-                            "keep_recent_turns": 3,
-                        },
+                        context=(
+                            {
+                                "context_class": "patchcraft.context.hierarchical.HierarchicalContextManager",
+                                "threshold": 0.65,
+                                "keep_recent_turns": 3,
+                            }
+                            if profile.enable_hierarchical_context
+                            else {"context_class": "full"}
+                        ),
                     )
                     out = agent.run(task.problem_statement)
                     exit_status = str(out.get("exit_status", "Unknown"))

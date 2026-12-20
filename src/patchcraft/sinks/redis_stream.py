@@ -13,34 +13,56 @@ class RedisStreamEventSink:
         redis_client: Any,
         *,
         stream_prefix: str = "agent:events",
+        unified_stream_key: str | None = "agent:events",
         maxlen: int = 10_000,
     ) -> None:
         self._redis = redis_client
         self._stream_prefix = stream_prefix.rstrip(":")
+        self._unified_stream_key = unified_stream_key
         self._maxlen = maxlen
 
     @classmethod
-    def from_url(cls, redis_url: str, *, stream_prefix: str = "agent:events", maxlen: int = 10_000) -> RedisStreamEventSink:
+    def from_url(
+        cls,
+        redis_url: str,
+        *,
+        stream_prefix: str = "agent:events",
+        unified_stream_key: str | None = "agent:events",
+        maxlen: int = 10_000,
+    ) -> RedisStreamEventSink:
         import redis
 
         client = redis.Redis.from_url(redis_url, decode_responses=True)
-        return cls(client, stream_prefix=stream_prefix, maxlen=maxlen)
+        return cls(
+            client,
+            stream_prefix=stream_prefix,
+            unified_stream_key=unified_stream_key,
+            maxlen=maxlen,
+        )
 
     def stream_key(self, task_id: str) -> str:
         return f"{self._stream_prefix}:{task_id}"
 
     def emit(self, event: AgentEvent) -> None:
+        fields = {
+            "task_id": event.task_id,
+            "seq_id": str(event.seq_id),
+            "event_type": event.event_type.value,
+            "payload": event.model_dump_json(),
+        }
         self._redis.xadd(
             self.stream_key(event.task_id),
-            {
-                "task_id": event.task_id,
-                "seq_id": str(event.seq_id),
-                "event_type": event.event_type.value,
-                "payload": event.model_dump_json(),
-            },
+            fields,
             maxlen=self._maxlen,
             approximate=True,
         )
+        if self._unified_stream_key:
+            self._redis.xadd(
+                self._unified_stream_key,
+                fields,
+                maxlen=self._maxlen,
+                approximate=True,
+            )
 
     def flush(self) -> None:
         return None
