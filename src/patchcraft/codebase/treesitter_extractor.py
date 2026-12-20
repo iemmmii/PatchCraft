@@ -95,6 +95,7 @@ def _walk_java(node: Any, src: bytes, outline: FileOutline, current_type: str | 
                     signature=sig or f"{kind} {name}",
                     line=node.start_point.row + 1,
                     parent=current_type,
+                    end_line=node.end_point.row + 1,
                 )
             )
             for child in node.children:
@@ -117,6 +118,7 @@ def _walk_java(node: Any, src: bytes, outline: FileOutline, current_type: str | 
                     signature=sig,
                     line=node.start_point.row + 1,
                     parent=current_type,
+                    end_line=node.end_point.row + 1,
                 )
             )
 
@@ -145,8 +147,16 @@ def _walk_python(node: Any, src: bytes, outline: FileOutline, current_class: str
             cname = _node_text(src, name_node)
             header = _node_text(src, node).split(":", 1)[0]
             sig = " ".join(header.split())[:120]
+            start_row = node.parent.start_point.row + 1 if node.parent is not None and node.parent.type == "decorated_definition" else node.start_point.row + 1
             outline.symbols.append(
-                SymbolDef(kind="class", name=cname, signature=sig, line=node.start_point.row + 1, parent=current_class)
+                SymbolDef(
+                    kind="class",
+                    name=cname,
+                    signature=sig,
+                    line=start_row,
+                    parent=current_class,
+                    end_line=node.end_point.row + 1,
+                )
             )
             for child in node.children:
                 _walk_python(child, src, outline, current_class=cname)
@@ -159,13 +169,15 @@ def _walk_python(node: Any, src: bytes, outline: FileOutline, current_class: str
             fname = _node_text(src, name_node)
             params = " ".join(_node_text(src, params_node).split())[:80] if params_node else "()"
             sig = f"def {fname}{params}"
+            start_row = node.parent.start_point.row + 1 if node.parent is not None and node.parent.type == "decorated_definition" else node.start_point.row + 1
             outline.symbols.append(
                 SymbolDef(
                     kind="method" if current_class else "def",
                     name=fname,
                     signature=sig,
-                    line=node.start_point.row + 1,
+                    line=start_row,
                     parent=current_class,
+                    end_line=node.end_point.row + 1,
                 )
             )
 
@@ -188,7 +200,14 @@ def _walk_typescript(node: Any, src: bytes, outline: FileOutline, current_class:
             kind = "class" if ntype == "class_declaration" else ("interface" if ntype == "interface_declaration" else "type")
             sig = _first_line(_node_text(src, node).split("{", 1)[0])
             outline.symbols.append(
-                SymbolDef(kind=kind, name=name, signature=sig or f"{kind} {name}", line=node.start_point.row + 1, parent=current_class)
+                SymbolDef(
+                    kind=kind,
+                    name=name,
+                    signature=sig or f"{kind} {name}",
+                    line=node.start_point.row + 1,
+                    parent=current_class,
+                    end_line=node.end_point.row + 1,
+                )
             )
             for child in node.children:
                 _walk_typescript(child, src, outline, current_class=name if kind == "class" else current_class)
@@ -208,6 +227,7 @@ def _walk_typescript(node: Any, src: bytes, outline: FileOutline, current_class:
                     signature=sig,
                     line=node.start_point.row + 1,
                     parent=current_class,
+                    end_line=node.end_point.row + 1,
                 )
             )
 

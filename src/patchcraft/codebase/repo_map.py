@@ -52,6 +52,7 @@ class SymbolDef:
     signature: str
     line: int
     parent: str | None = None
+    end_line: int | None = None
 
 
 @dataclass

@@ -555,6 +555,18 @@ class PatchCraftAgent(DefaultAgent):
                 outputs.append({"output": sel.format_text(), "returncode": 0, "exception_info": ""})
                 continue
 
+            if self.workspace_root is not None and vcmd.startswith("patchcraft-read-symbol "):
+                from patchcraft.codebase.symbol_reader import SymbolContextReader
+
+                q = vcmd.removeprefix("patchcraft-read-symbol ").strip().strip("'\"")
+                try:
+                    slices = SymbolContextReader(self.workspace_root).read_symbol(q, max_matches=3)
+                    self.emit_event(EventType.TOOL_CALL, {"tool_name": "read_symbol", "query": q, "hits": len(slices)})
+                    outputs.append({"output": SymbolContextReader.format_slices(slices, q), "returncode": 0 if slices else 1, "exception_info": ""})
+                except ValueError as exc:
+                    outputs.append({"output": f"[READ SYMBOL ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
+                continue
+
             if self.codebase_search is not None and vcmd.startswith(("patchcraft-find-symbol ", "patchcraft-find-refs ")):
                 if vcmd.startswith("patchcraft-find-symbol "):
                     q = vcmd.removeprefix("patchcraft-find-symbol ").strip().strip("'\"")

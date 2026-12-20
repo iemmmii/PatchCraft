@@ -147,6 +147,21 @@ def verify_patch(
         raise typer.Exit(code=1)
 
 
+@app.command(name="read-symbol")
+def read_symbol(
+    query: str = typer.Argument(..., help="Symbol name, Class.method, or rel/path.java::symbol to slice via Tree-sitter AST"),
+    repo: str = typer.Option(".", "--repo", "-r", help="Repository root directory"),
+    max_matches: int = typer.Option(3, "--max-matches", "-n", help="Maximum symbol definitions to print"),
+) -> None:
+    """Slice ONLY the exact AST span of a Python/Java/TypeScript/Go symbol to avoid reading giant files."""
+    from patchcraft.codebase.symbol_reader import SymbolContextReader
+
+    slices = SymbolContextReader(repo).read_symbol(query, max_matches=max_matches)
+    typer.echo(SymbolContextReader.format_slices(slices, query))
+    if not slices:
+        raise typer.Exit(code=1)
+
+
 @app.command(name="parse-errors")
 def parse_errors(
     log_file: str = typer.Argument(..., help="Path to a compiler/test failure log file (pytest, javac/mvn, tsc, go test)"),
