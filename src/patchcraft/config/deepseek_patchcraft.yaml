@@ -25,6 +25,7 @@ agent:
   enable_repo_map: true
   repo_map:
     max_tokens: 1500
+    min_files_for_map: 6
     max_files: 30
   context:
     context_class: "patchcraft.context.hierarchical.HierarchicalContextManager"

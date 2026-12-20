@@ -1,5 +1,5 @@
 from patchcraft.agents import PatchCraftAgent, PatchCraftAgentConfig
-from patchcraft.checkpoint import CheckpointStore, LocalFileCheckpointStore
+from patchcraft.checkpoint import CheckpointStore, HttpCheckpointStore, LocalFileCheckpointStore
 from patchcraft.codebase import (
     DiagnosticIssue,
     FileOutline,
@@ -35,7 +35,12 @@ from patchcraft.contracts import (
     TodoItem,
     TodoStatus,
 )
-from patchcraft.environments import AttachableDockerConfig, AttachableDockerEnvironment
+from patchcraft.environments import (
+    AttachableDockerConfig,
+    AttachableDockerEnvironment,
+    LocalWorkspaceConfig,
+    LocalWorkspaceEnvironment,
+)
 from patchcraft.eval import (
     DEFAULT_ABLATION_PROFILES,
     AblationEvalRunner,
@@ -49,13 +54,21 @@ from patchcraft.eval import (
 from patchcraft.guards import DoomLoopAlert, DoomLoopConfig, DoomLoopDetector, DoomLoopTrigger
 from patchcraft.mcp import SEARCH_MCP_TOOLS_SCHEMA, McpToolDefinition, ToolSearchHit, ToolSearchRegistry
 from patchcraft.policy import ApprovalRequired, CommandPolicyGuard, PolicyEvaluation, PolicyVerdict
-from patchcraft.sinks import CompositeEventSink, EventSink, InMemoryEventSink, JsonlEventSink, NullEventSink
+from patchcraft.sinks import (
+    CompositeEventSink,
+    EventSink,
+    InMemoryEventSink,
+    JsonlEventSink,
+    NullEventSink,
+    RedisStreamEventSink,
+)
 from patchcraft.subagent import (
     ExplorationReport,
     ExplorationSubagentConfig,
     ExplorationSubagentRunner,
     ReadOnlyEnvironmentWrapper,
 )
+from patchcraft.worker import PatchCraftRedisWorker
 
 __all__ = [
     "AblationEvalRunner",
@@ -87,22 +100,27 @@ __all__ = [
     "FileOutline",
     "HierarchicalContextConfig",
     "HierarchicalContextManager",
+    "HttpCheckpointStore",
     "InMemoryEventSink",
     "JsonlEventSink",
     "LimitsConfig",
     "LlmConfig",
     "LocalFileCheckpointStore",
+    "LocalWorkspaceConfig",
+    "LocalWorkspaceEnvironment",
     "McpToolDefinition",
     "NullEventSink",
     "OutputExternalizer",
     "PatchCraftAgent",
     "PatchCraftAgentConfig",
+    "PatchCraftRedisWorker",
     "PendingApproval",
     "PolicyConfig",
     "PolicyEvaluation",
     "PolicyVerdict",
     "ProfileEvalSummary",
     "ReadOnlyEnvironmentWrapper",
+    "RedisStreamEventSink",
     "RepoMapConfig",
     "RepoMapGenerator",
     "RunMetrics",

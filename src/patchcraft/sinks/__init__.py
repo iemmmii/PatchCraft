@@ -1,5 +1,6 @@
 from patchcraft.sinks.base import CompositeEventSink, EventSink, InMemoryEventSink, NullEventSink
 from patchcraft.sinks.jsonl import JsonlEventSink
+from patchcraft.sinks.redis_stream import RedisStreamEventSink
 
 __all__ = [
     "CompositeEventSink",
@@ -7,4 +8,5 @@ __all__ = [
     "InMemoryEventSink",
     "JsonlEventSink",
     "NullEventSink",
+    "RedisStreamEventSink",
 ]

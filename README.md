@@ -73,6 +73,23 @@ Copy-Item .env.example .env
 
 ---
 
+## Live DeepSeek Ablation Results (`docs/eval_runs/deepseek_live/`)
+
+Evaluated live on **DeepSeek (`deepseek-chat`)** across a 5-task Python + Java 17 multi-file bug-fixing benchmark (including 25–30 file multi-module repositories with noisy test logs):
+
+| Profile | Description | Resolve Rate | Avg Steps | Avg Tokens | Δ Tokens | Avg Cost ($) | P95 Time (s) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v0_baseline` | Upstream `mini-swe-agent` `DefaultAgent` (full history) | 5/5 (100.0%) | 6.2 | 10,019 | — | $0.0007 | 11.0 |
+| `v3_full` | `PatchCraftAgent` (+ adaptive RepoMap, Output Externalizer, Hierarchical Compaction, Doom Loop, Subagent) | 5/5 (100.0%) | **3.8 (-38.7%)** | **5,450** | **-45.6%** | **$0.0005** | **7.1 (-35.5%)** |
+
+Reproduce anytime via:
+
+```powershell
+.\.venv\Scripts\python -m patchcraft.eval.live_deepseek_bench --output-dir docs/eval_runs/deepseek_live
+```
+
+---
+
 ## Attribution
 
 Core minimal loop and base protocols build upon [`SWE-agent/mini-swe-agent`](https://github.com/SWE-agent/mini-swe-agent) (MIT License), preserved intact as `upstream` for reproducible ablation comparisons.

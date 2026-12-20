@@ -186,3 +186,8 @@ pyrightconfig.json
 
 # End of https://www.toptal.com/developers/gitignore/api/python
 
+# PatchCraft raw runtime traces (keep summary reports & results.json tracked)
+docs/eval_runs/*/traces/
+runs/
+
+

@@ -63,6 +63,7 @@ class FileOutline:
 
 class RepoMapConfig(BaseModel):
     max_tokens: int = Field(default=1500, ge=200)
+    min_files_for_map: int = Field(default=0, ge=0)
     max_files: int = Field(default=30, ge=1)
     max_symbols_per_file: int = Field(default=25, ge=1)
     chars_per_token: int = Field(default=4, ge=1)
@@ -275,7 +276,7 @@ class RepoMapGenerator:
     def render(self, root_dir: Path | str, *, query_text: str = "") -> str:
         """Scan, rank, and render a token-budgeted <repo_map> summary string."""
         outlines = self.scan_repository(root_dir)
-        if not outlines:
+        if not outlines or len(outlines) < self.config.min_files_for_map:
             return ""
         ranked = self.rank_outlines(outlines, query_text=query_text)
 
