@@ -675,10 +675,18 @@ class PatchCraftAgent(DefaultAgent):
                     if exit_status == "Submitted":
                         self.save_checkpoint(status=TaskStatus.COMPLETED)
                         if self.config.enable_episodic_memory and self.memory_store is not None:
-                            verify_cmds = [
-                                c for c in self._executed_commands
-                                if any(k in c for k in ("pytest", "mvn", "unittest", "go test", "npm test"))
-                            ]
+                            verify_keywords = (
+                                "pytest", "mvn", "gradle", "javac", "unittest", "go test",
+                                "npm test", "pnpm test", "cargo test", "vitest", "jest",
+                                "make test", "verify_", "verify-", "check_",
+                            )
+                            seen_cmds: set[str] = set()
+                            verify_cmds: list[str] = []
+                            for cmd in self._executed_commands:
+                                clean_cmd = cmd.strip().splitlines()[0][:160]
+                                if clean_cmd not in seen_cmds and any(k in clean_cmd.lower() for k in verify_keywords):
+                                    seen_cmds.add(clean_cmd)
+                                    verify_cmds.append(clean_cmd)
                             self.memory_store.append(
                                 RepairLesson(
                                     repo_name=self.config.memory_repo_name,
