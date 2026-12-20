@@ -48,7 +48,7 @@ PatchCraft/
 │       ├── tools/                  # StructuredFileEditor (unique match + rollback + diagnostics)
 │       └── worker/                 # Stateless PatchCraftRedisWorker
 ├── Dockerfile                      # Production Python 3.12-slim distributed worker image
-└── tests/patchcraft/               # 48 deterministic unit, Tree-sitter AST/Diagnostics/SymbolSearch, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
+└── tests/patchcraft/               # 50 deterministic unit, Tree-sitter AST/Diagnostics/SymbolSearch, Java 17 Holdout Harness, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
 ```
 
 ---
@@ -112,6 +112,13 @@ Reproduce anytime via:
 ```powershell
 .\.venv\Scripts\python -m patchcraft.eval.live_deepseek_bench --output-dir docs/eval_runs/deepseek_4profile
 ```
+
+### Live DeepSeek Parallel Best-of-N & Real Java 17 Concurrency Repair (`docs/eval_runs/`)
+
+| Benchmark | Model & Capabilities | Wall Time | Result (Hidden Holdout Tests) | Key Metrics |
+| :--- | :--- | :---: | :---: | :--- |
+| **Python Best-of-N Parallel Worktrees** (`deepseek_best_of_n/`) | `deepseek-chat` x 2 concurrent Git Worktrees + `HoldoutPatchVerifier` | `22.185s` | **PASS** (0 test edits) | `direct_surgical` won on minimal churn (`18` lines / `3` steps vs `27` lines / `7` steps) |
+| **Java 17 Multi-File Concurrency Repair** (`deepseek_java17_repair/`) | `deepseek-chat` + Tree-sitter Java `<repo_map>` (`1,112` chars) + `SubmissionGuard` + `EpisodicMemoryStore` + real JDK 17 `javac`/`java` | `13.272s` | **PASS** (16-thread race & double-cancel holdout, 0 test edits) | `Submitted` in `5` steps, `72.8%` KV-Cache hit, `60`-line clean unified diff across `InventoryService.java` & `OrderProcessor.java`, `1` lesson distilled |
 
 ---
 

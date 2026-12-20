@@ -1,0 +1,38 @@
+{
+  "timestamp": "2026-12-20T16:40:25.021788+00:00",
+  "model": "deepseek/deepseek-chat",
+  "jdk_bin": "C:\\Program Files\\Common Files\\Oracle\\Java\\javapath_target_101216640",
+  "exit_status": "Submitted",
+  "steps_used": 5,
+  "wall_time_sec": 13.272,
+  "prompt_tokens": 11603,
+  "cached_tokens": 8448,
+  "cache_hit_pct": 72.8,
+  "completion_tokens": 1046,
+  "cost_usd": 0.001126,
+  "repo_map_chars": 1112,
+  "episodic_lessons_distilled": 1,
+  "tools_invoked": [
+    "cat src/com/shop/InventoryService.java src/com/shop/OrderProcessor.java src/com/",
+    "sed -n '30,120p' /tmp/patchcraft_outputs/out_step_0001_01.log",
+    "cat src/com/shop/InventoryService.java; echo ====; cat src/com/shop/OrderProcess",
+    "cat > src/com/shop/InventoryService.java <<'EOF'",
+    "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+  ],
+  "verification": {
+    "resolved": true,
+    "patch_applies_cleanly": true,
+    "touched_files": [
+      "src/com/shop/InventoryService.java",
+      "src/com/shop/OrderProcessor.java"
+    ],
+    "disallowed_test_edits": [],
+    "diff_added_lines": 44,
+    "diff_deleted_lines": 16,
+    "total_churn": 60,
+    "test_returncode": 0,
+    "test_output": "OrderProcessorTest PASSED\nOrderProcessorHoldoutTest PASSED\n",
+    "error": ""
+  },
+  "model_patch": "diff --git a/src/com/shop/InventoryService.java b/src/com/shop/InventoryService.java\nindex 3882dc4..0e4cb7b 100644\n--- a/src/com/shop/InventoryService.java\n+++ b/src/com/shop/InventoryService.java\n@@ -18,18 +18,26 @@ public class InventoryService {\n     }\n \n     public boolean reserve(String sku, int quantity) {\n-        // BUG 1: Non-atomic check-then-act allows overselling under concurrency,\n-        // and does not reject quantity <= 0.\n-        int current = stock.getOrDefault(sku, 0);\n-        if (current < quantity) {\n-            return false;\n+        if (quantity <= 0) {\n+            throw new IllegalArgumentException(\"quantity must be positive\");\n         }\n-        stock.put(sku, current - quantity);\n-        return true;\n+        final boolean[] reserved = new boolean[1];\n+        stock.compute(sku, (key, current) -> {\n+            int available = (current == null) ? 0 : current;\n+            if (available < quantity) {\n+                reserved[0] = false;\n+                return current;\n+            }\n+            reserved[0] = true;\n+            return available - quantity;\n+        });\n+        return reserved[0];\n     }\n \n     public void release(String sku, int quantity) {\n-        // BUG 2: Does not reject quantity <= 0.\n+        if (quantity <= 0) {\n+            throw new IllegalArgumentException(\"quantity must be positive\");\n+        }\n         stock.merge(sku, quantity, Integer::sum);\n     }\n }\ndiff --git a/src/com/shop/OrderProcessor.java b/src/com/shop/OrderProcessor.java\nindex b9ee86b..a39b29e 100644\n--- a/src/com/shop/OrderProcessor.java\n+++ b/src/com/shop/OrderProcessor.java\n@@ -12,25 +12,45 @@ public class OrderProcessor {\n     }\n \n     public Order createOrder(String orderId, String sku, int quantity) {\n-        // BUG 3: Does not reject duplicate orderId (overwrites existing order and leaks its stock)\n-        // and does not validate quantity > 0.\n+        if (quantity <= 0) {\n+            throw new IllegalArgumentException(\"quantity must be positive\");\n+        }\n+        if (orderId == null) {\n+            throw new IllegalArgumentException(\"orderId must not be null\");\n+        }\n+        if (orders.containsKey(orderId)) {\n+            throw new IllegalArgumentException(\"Duplicate orderId: \" + orderId);\n+        }\n+        Order order = new Order(orderId, sku, quantity);\n+        // Atomically claim the orderId before reserving stock so concurrent\n+        // creations of the same orderId cannot both reserve inventory.\n+        Order existing = orders.putIfAbsent(orderId, order);\n+        if (existing != null) {\n+            throw new IllegalArgumentException(\"Duplicate orderId: \" + orderId);\n+        }\n         if (!inventory.reserve(sku, quantity)) {\n+            orders.remove(orderId, order);\n             throw new IllegalStateException(\"Insufficient stock for sku: \" + sku);\n         }\n-        Order order = new Order(orderId, sku, quantity);\n-        orders.put(orderId, order);\n         return order;\n     }\n \n     public boolean cancelOrder(String orderId) {\n+        if (orderId == null) {\n+            return false;\n+        }\n         Order order = orders.get(orderId);\n         if (order == null) {\n             return false;\n         }\n-        // BUG 4: Non-idempotent & non-atomic cancellation releases inventory twice if called again or concurrently!\n-        order.setStatus(OrderStatus.CANCELLED);\n-        inventory.release(order.getSku(), order.getQuantity());\n-        return true;\n+        synchronized (order) {\n+            if (order.getStatus() == OrderStatus.CANCELLED) {\n+                return false;\n+            }\n+            order.setStatus(OrderStatus.CANCELLED);\n+            inventory.release(order.getSku(), order.getQuantity());\n+            return true;\n+        }\n     }\n \n     public Order getOrder(String orderId) {\n"
+}
