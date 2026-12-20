@@ -37,12 +37,14 @@ _NOISE_JAVA_PREFIXES = (
 
 # Multi-language failure frame regexes (bounded linear scans, zero nested quantifiers)
 _PY_TRACEBACK_RE = re.compile(r'File\s+"([^"]+)",\s+line\s+(\d+)(?:,\s+in\s+([^\s]+))?')
-_PY_PYTEST_LOC_RE = re.compile(r"^([A-Za-z0-9_./\\-]+\.py):(\d+):\s*(?:in\s+([A-Za-z_]\w*)|([A-Za-z_]\w*(?:Error|Exception).*))$")
+_PY_PYTEST_LOC_RE = re.compile(
+    r"^([A-Za-z0-9_./\\-]+\.py):(\d+):\s*(?:in\s+([A-Za-z_]\w*)|((?:[A-Za-z_]\w*(?:Error|Exception)|Failed).*))?$"
+)
 _JAVA_JAVAC_RE = re.compile(
     r"(?:\[ERROR\]\s+)?([A-Za-z0-9_.:/\\-]+\.java):(?:\[(\d+),(\d+)\]|(\d+):)\s*(?:error:\s*)?(.+)$"
 )
 _JAVA_STACK_RE = re.compile(
-    r"^\s*at\s+([A-Za-z0-9_.$]+)\.([A-Za-z0-9_<>]+)\(([A-Za-z0-9_]+\.java):(\d+)\)"
+    r"^\s*at\s+(?:[A-Za-z0-9_.]+/)?([A-Za-z0-9_.$]+)\.([A-Za-z0-9_<>]+)\(([A-Za-z0-9_]+\.java):(\d+)\)"
 )
 _TS_TSC_RE = re.compile(
     r"^([A-Za-z0-9_.:/\\-]+\.tsx?)(?:\((\d+),(\d+)\)|:(\d+):(\d+))\s*[-:]\s*error\s+(TS\d+):\s*(.+)$"
@@ -54,7 +56,7 @@ _GO_ERR_RE = re.compile(
     r"^\s*([A-Za-z0-9_./\\-]+\.go):(\d+)(?::(\d+))?:\s*(.+)$"
 )
 _ROOT_ERROR_RE = re.compile(
-    r"^(?:E\s+)?(?:Caused by:\s*)?([A-Za-z0-9_.$]*(?:Error|Exception|Failure|Panic|TS\d+))(?::\s*(.*))?$"
+    r"^(?:E\s+)?(?:Caused by:\s*)?((?:[A-Za-z0-9_.$]*(?:Error|Exception|Failure|Panic|TS\d+))|Failed)(?::\s*(.*))?$"
 )
 
 
@@ -225,14 +227,15 @@ class FailureDiagnosticsParser:
         total_raw = 0
         filtered_noise = 0
 
-        for line in log_text.splitlines():
+        for raw_line in log_text.splitlines():
+            line = raw_line[:4096]
             stripped = line.strip()
             if not stripped:
                 continue
 
             # Capture most specific root error / Caused by line
             em = _ROOT_ERROR_RE.match(stripped)
-            if em and ("Error" in em.group(1) or "Exception" in em.group(1) or "Failure" in em.group(1) or "TS" in em.group(1)):
+            if em and ("Error" in em.group(1) or "Exception" in em.group(1) or "Failure" in em.group(1) or "Failed" == em.group(1) or "TS" in em.group(1)):
                 candidate = stripped[2:].strip() if stripped.startswith("E ") else stripped
                 if len(candidate) <= 300:
                     root_error = candidate

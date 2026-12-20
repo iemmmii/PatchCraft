@@ -308,6 +308,13 @@ class PatchCraftAgent(DefaultAgent):
         return processed
 
     @staticmethod
+    def _normalize_virtual_command(command: str) -> str:
+        """Strip harmless leading `cd . &&` / `cd /workspace &&` prefixes LLMs prepend to built-in tools."""
+        import re
+
+        return re.sub(r"^(?:cd\s+(?:\.|/workspace|/repo)\s*(?:&&|;)\s*)+", "", command.strip())
+
+    @staticmethod
     def _parse_json_cli_arg(raw: str) -> Any:
         """Parse JSON passed to built-in virtual commands, tolerating bash single/double quotes and heredocs."""
         text = raw.strip()
@@ -337,7 +344,16 @@ class PatchCraftAgent(DefaultAgent):
                 end = int(parts[3]) if len(parts) > 3 else start + 119
                 return {"output": self.file_editor.view_range(path, start, end), "returncode": 0, "exception_info": ""}
             if stripped_cmd.startswith("patchcraft-edit "):
-                payload = self._parse_json_cli_arg(stripped_cmd.removeprefix("patchcraft-edit "))
+                arg = stripped_cmd.removeprefix("patchcraft-edit ").strip()
+                # Support both `patchcraft-edit {"path":...,"old_str":...,"new_str":...}`
+                # AND `patchcraft-edit <path> '{"old_str":...,"new_str":...}'`
+                if arg and arg[0] not in ("{", "'", '"') and " " in arg:
+                    pos_path, json_part = arg.split(None, 1)
+                    payload = self._parse_json_cli_arg(json_part)
+                    if isinstance(payload, dict) and "path" not in payload:
+                        payload["path"] = pos_path.strip("'\"")
+                else:
+                    payload = self._parse_json_cli_arg(arg)
                 res = self.file_editor.str_replace(payload["path"], payload["old_str"], payload["new_str"])
                 return {"output": res.message, "returncode": 0 if res.ok else 1, "exception_info": ""}
             if stripped_cmd.startswith("patchcraft-apply-batch "):
@@ -482,10 +498,12 @@ class PatchCraftAgent(DefaultAgent):
                 )
                 continue
 
+            vcmd = self._normalize_virtual_command(command)
+
             # Stage 1 M4: Intercept live MCP tool invocation (`patchcraft-mcp-call <qualified_name> <json_args>`)
-            if self.config.enable_mcp_tool_search and self.tool_registry is not None and command.strip().startswith("patchcraft-mcp-call "):
+            if self.config.enable_mcp_tool_search and self.tool_registry is not None and vcmd.startswith("patchcraft-mcp-call "):
                 try:
-                    parsed_call = parse_mcp_call_command(command)
+                    parsed_call = parse_mcp_call_command(vcmd)
                     assert parsed_call is not None
                     qname, mcp_args = parsed_call
                     self.emit_event(EventType.TOOL_CALL, {"tool_name": qname, "arguments": mcp_args})
@@ -498,15 +516,17 @@ class PatchCraftAgent(DefaultAgent):
                     outputs.append({"output": f"[MCP CALL ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
                 continue
 
-            if self.workspace_root is not None and command.strip().startswith("patchcraft-localize-error "):
+            if self.workspace_root is not None and vcmd.startswith("patchcraft-localize-error "):
                 from patchcraft.codebase.failure_parser import FailureDiagnosticsParser
 
-                rel_log = command.strip().removeprefix("patchcraft-localize-error ").strip().strip("'\"")
+                rel_log = vcmd.removeprefix("patchcraft-localize-error ").strip().strip("'\"")
                 try:
                     target = (self.workspace_root / rel_log.lstrip("/\\")).resolve()
                     target.relative_to(self.workspace_root.resolve())
                     if not target.is_file():
                         outputs.append({"output": f"[LOCALIZE ERROR] Log file not found: {rel_log}", "returncode": 1, "exception_info": ""})
+                    elif target.stat().st_size > 5 * 1024 * 1024:
+                        outputs.append({"output": f"[LOCALIZE ERROR] Log file exceeds 5MB limit: {rel_log}", "returncode": 1, "exception_info": ""})
                     else:
                         diag = FailureDiagnosticsParser(self.workspace_root).parse(target.read_text(encoding="utf-8", errors="replace"))
                         text_out = diag.format_compact(max_frames=12) or "[LOCALIZE ERROR] No structured compiler/test frames detected."
@@ -518,10 +538,10 @@ class PatchCraftAgent(DefaultAgent):
 
             # Stage 1 M4: Intercept Tree-sitter symbol definition, reference navigation & affected test selector
             if self.test_selector is not None and (
-                command.strip() == "patchcraft-select-tests"
-                or command.strip().startswith("patchcraft-select-tests ")
+                vcmd == "patchcraft-select-tests"
+                or vcmd.startswith("patchcraft-select-tests ")
             ):
-                arg_str = command.strip().removeprefix("patchcraft-select-tests").strip()
+                arg_str = vcmd.removeprefix("patchcraft-select-tests").strip()
                 explicit = [tok.strip("'\"") for tok in arg_str.split() if tok.strip()] if arg_str else None
                 sel = self.test_selector.select(explicit)
                 self.emit_event(
@@ -535,31 +555,29 @@ class PatchCraftAgent(DefaultAgent):
                 outputs.append({"output": sel.format_text(), "returncode": 0, "exception_info": ""})
                 continue
 
-            if self.codebase_search is not None and command.strip().startswith(("patchcraft-find-symbol ", "patchcraft-find-refs ")):
-                stripped = command.strip()
-                if stripped.startswith("patchcraft-find-symbol "):
-                    q = stripped.removeprefix("patchcraft-find-symbol ").strip().strip("'\"")
+            if self.codebase_search is not None and vcmd.startswith(("patchcraft-find-symbol ", "patchcraft-find-refs ")):
+                if vcmd.startswith("patchcraft-find-symbol "):
+                    q = vcmd.removeprefix("patchcraft-find-symbol ").strip().strip("'\"")
                     hits = self.codebase_search.find_definitions(q)
                     self.emit_event(EventType.TOOL_CALL, {"tool_name": "find_symbol", "query": q, "hits": len(hits)})
                     outputs.append({"output": CodebaseSearchIndex.format_definitions(hits, q), "returncode": 0, "exception_info": ""})
                 else:
-                    sym = stripped.removeprefix("patchcraft-find-refs ").strip().strip("'\"")
+                    sym = vcmd.removeprefix("patchcraft-find-refs ").strip().strip("'\"")
                     refs = self.codebase_search.find_references(sym)
                     self.emit_event(EventType.TOOL_CALL, {"tool_name": "find_refs", "symbol": sym, "hits": len(refs)})
                     outputs.append({"output": CodebaseSearchIndex.format_references(refs, sym), "returncode": 0, "exception_info": ""})
                 continue
 
             # Stage 1 M4: Intercept persistent Todo execution planner (`patchcraft-todo set|update|list`)
-            if command.strip() == "patchcraft-todo list" or command.strip().startswith("patchcraft-todo "):
-                todo_out = self._run_todo_command(command.strip())
+            if vcmd == "patchcraft-todo list" or vcmd.startswith("patchcraft-todo "):
+                todo_out = self._run_todo_command(vcmd)
                 outputs.append(todo_out)
                 continue
 
             # Stage 1 M4: Intercept StructuredFileEditor virtual commands (patchcraft-view / edit / apply-batch / diff / rollback)
-            stripped_ed = command.strip()
             if self.file_editor is not None and (
-                stripped_ed == "patchcraft-diff"
-                or stripped_ed.startswith(("patchcraft-view ", "patchcraft-edit ", "patchcraft-apply-batch ", "patchcraft-rollback "))
+                vcmd == "patchcraft-diff"
+                or vcmd.startswith(("patchcraft-view ", "patchcraft-edit ", "patchcraft-apply-batch ", "patchcraft-rollback "))
             ):
                 ed_eval = self.policy_guard.evaluate(command)
                 if ed_eval.verdict == PolicyVerdict.DENY:
@@ -595,7 +613,7 @@ class PatchCraftAgent(DefaultAgent):
                         command=command,
                         risk_reason=ed_eval.reason,
                     )
-                editor_output = self._run_structured_editor_command(command.strip())
+                editor_output = self._run_structured_editor_command(vcmd)
                 self.emit_event(
                     EventType.TOOL_RESULT,
                     {"tool_name": "structured_editor", "returncode": editor_output["returncode"]},

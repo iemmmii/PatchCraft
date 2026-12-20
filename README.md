@@ -32,8 +32,8 @@ PatchCraft/
 │   └── patchcraft/                 # PatchCraft engineering engine
 │       ├── agents/                 # PatchCraftAgent (cloud hooks + ablation switches) & parallel BestOfNSolver
 │       ├── checkpoint/             # Atomic CheckpointStore
-│       ├── cli/                    # `patchcraft` Typer CLI (repomap, select-tests, scan-patch, pr-summary, inspect, doctor, verify-patch, worker, mcp-server)
-│       ├── codebase/               # Tree-sitter Python/Java/TS + Go PageRank RepoMap, symbol search, AST AffectedTestSelector & diagnostics
+│       ├── cli/                    # `patchcraft` Typer CLI (repomap, select-tests, parse-errors, scan-patch, pr-summary, inspect, doctor, verify-patch, worker, mcp-server)
+│       ├── codebase/               # Tree-sitter Python/Java/TS + Go PageRank RepoMap, symbol search, FailureDiagnosticsParser, AST AffectedTestSelector & diagnostics
 │       ├── config/                 # DeepSeek YAML configuration
 │       ├── context/                # OutputExternalizer & HierarchicalContextManager
 │       ├── contracts/              # Pydantic v2 models validated against contracts/*.schema.json
@@ -48,7 +48,7 @@ PatchCraft/
 │       ├── tools/                  # StructuredFileEditor (unique match + atomic batch + rollback + diagnostics)
 │       └── worker/                 # Stateless PatchCraftRedisWorker
 ├── Dockerfile                      # Production Python 3.12-slim distributed worker image
-└── tests/patchcraft/               # 68 deterministic unit, Diff Security Scanner, Tree-sitter AST/Diagnostics/SymbolSearch/AffectedTestSelector, Atomic Batch Editor, PR Summary & TypeScript, Cooperative Cancel & Doctor CLI, Java 17 Holdout Harness, Trajectory Inspector, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
+└── tests/patchcraft/               # 70 deterministic unit, FailureDiagnosticsParser, Diff Security Scanner, Tree-sitter AST/Diagnostics/SymbolSearch/AffectedTestSelector, Atomic Batch Editor, PR Summary & TypeScript, Cooperative Cancel & Doctor CLI, Java 17 Holdout Harness, Trajectory Inspector, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
 ```
 
 ---
@@ -121,6 +121,7 @@ Reproduce anytime via:
 | **Java 17 Multi-File Concurrency Repair** (`deepseek_java17_repair/`) | `deepseek-chat` + Tree-sitter Java `<repo_map>` (`1,112` chars) + `SubmissionGuard` + `EpisodicMemoryStore` + real JDK 17 `javac`/`java` | `13.272s` | **PASS** (16-thread race & double-cancel holdout, 0 test edits) | `Submitted` in `5` steps, `72.8%` KV-Cache hit, `60`-line clean unified diff across `InventoryService.java` & `OrderProcessor.java`, `1` lesson distilled |
 | **Cross-Task Episodic Memory Transfer** (`deepseek_memory_transfer/`) | `deepseek-chat` + BM25 `EpisodicMemoryStore` + `TrajectoryAnalyzer` (Cold Start -> Warm Recall) | `4.5s` / `4.6s` | **PASS** (Ep 1 & Ep 2 Holdout Verified, 0 test edits) | Ep 2 recalled `262` chars static `<episodic_memory>`, lifted KV-Cache hit `64.9% -> 68.5%` with **`0` Cache Breaks** |
 | **Atomic Multi-File Batch Edit + AST Test Selector** (`deepseek_batch_selector/`) | `deepseek-chat` + `patchcraft-apply-batch` + `patchcraft-select-tests` + `TrajectoryAnalyzer` | `4.805s` | **PASS** (2-file atomic commit, 0 test edits) | `Submitted` in `5` steps, `84.8%` KV-Cache hit (`0` Cache Breaks), `8`-line surgical diff, skipped unrelated tests via AST graph |
+| **Noisy-Log Failure Localization + Diff Security** (`deepseek_failure_localization/`) | `deepseek-chat` + `OutputExternalizer` + `FailureDiagnosticsParser` (AST binding) + `PatchSecurityScanner` | `9.299s` | **PASS** (0 test edits, `CLEAN` security scan) | `Submitted` in `5` steps, **`91.4%` KV-Cache hit (`0` Cache Breaks)**, auto-injected AST `[STRUCTURED FAILURE LOCATIONS]` even under `\| tail -40` masked exit code |
 
 ---
 

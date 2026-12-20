@@ -1,0 +1,93 @@
+{
+  "timestamp": "2026-12-20T18:01:28.805304+00:00",
+  "model": "deepseek/deepseek-chat",
+  "exit_status": "Submitted",
+  "wall_time_sec": 9.299,
+  "externalized_outputs": 1,
+  "injected_structured_failure_locations": true,
+  "security_scan_clean": true,
+  "trajectory_profile": {
+    "source_kind": "checkpoint",
+    "task_id": "live_failure_localization",
+    "status": "COMPLETED",
+    "total_steps": 5,
+    "total_events": 0,
+    "seq_monotonic_ok": true,
+    "seq_anomalies": [],
+    "wall_duration_sec": 0.0,
+    "hitl_wait_sec": 0.0,
+    "prompt_tokens": 11202,
+    "cached_tokens": 10240,
+    "completion_tokens": 391,
+    "overall_cache_hit_pct": 91.4,
+    "cost_usd": 0.00040961999999999997,
+    "externalized_count": 1,
+    "externalized_chars_saved": 4071,
+    "compaction_count": 0,
+    "compaction_tokens_saved": 0,
+    "doom_loop_triggers": 0,
+    "failed_tool_calls": 0,
+    "todos_total": 0,
+    "todos_done": 0,
+    "event_counts": {},
+    "turns": [
+      {
+        "turn_index": 1,
+        "prompt_tokens": 648,
+        "cached_tokens": 512,
+        "completion_tokens": 56,
+        "cache_hit_pct": 79.0,
+        "command_preview": "cd . && pytest -s 2>&1 | tail -40"
+      },
+      {
+        "turn_index": 2,
+        "prompt_tokens": 2046,
+        "cached_tokens": 1792,
+        "completion_tokens": 52,
+        "cache_hit_pct": 87.6,
+        "command_preview": "cd . && cat ledger/transfer.py ledger/accounts.py tests/test_transfer.py"
+      },
+      {
+        "turn_index": 3,
+        "prompt_tokens": 2623,
+        "cached_tokens": 2432,
+        "completion_tokens": 154,
+        "cache_hit_pct": 92.7,
+        "command_preview": "cd . && patchcraft-edit ledger/transfer.py '{\"old_str\":\"    # BUG: debits src wi"
+      },
+      {
+        "turn_index": 4,
+        "prompt_tokens": 2823,
+        "cached_tokens": 2688,
+        "completion_tokens": 55,
+        "cache_hit_pct": 95.2,
+        "command_preview": "cd . && pytest -q 2>&1 | tail -5 && cat ledger/transfer.py"
+      },
+      {
+        "turn_index": 5,
+        "prompt_tokens": 3062,
+        "cached_tokens": 2816,
+        "completion_tokens": 74,
+        "cache_hit_pct": 92.0,
+        "command_preview": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+      }
+    ],
+    "cache_breaks": [],
+    "warnings": []
+  },
+  "verification": {
+    "resolved": true,
+    "patch_applies_cleanly": true,
+    "touched_files": [
+      "ledger/transfer.py"
+    ],
+    "disallowed_test_edits": [],
+    "diff_added_lines": 4,
+    "diff_deleted_lines": 1,
+    "total_churn": 5,
+    "test_returncode": 0,
+    "test_output": "..                                                                       [100%]\n2 passed in 0.02s\n",
+    "error": ""
+  },
+  "model_patch": "diff --git a/ledger/transfer.py b/ledger/transfer.py\nindex 6b2384a..c3e2306 100644\n--- a/ledger/transfer.py\n+++ b/ledger/transfer.py\n@@ -9,6 +9,9 @@ def transfer_funds(book: AccountBook, src: str, dst: str, amount: int) -> None:\n         raise ValueError(\"Transfer amount must be positive\")\n     if src == dst:\n         return\n-    # BUG: debits src without verifying sufficient balance, allowing negative overdraft!\n+    if book.balance(src) < amount:\n+        raise ValueError(\n+            f\"Insufficient funds in {src}: balance {book.balance(src)}, requested {amount}\"\n+        )\n     book.adjust(src, -amount)\n     book.adjust(dst, amount)\n"
+}

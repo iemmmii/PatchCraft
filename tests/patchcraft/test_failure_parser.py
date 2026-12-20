@@ -139,12 +139,41 @@ def test_externalizer_auto_injects_structured_failure_locations_and_virtual_cmd(
         system_template="sys",
         instance_template="{{task}}",
     )
-    outs = agent.execute_actions({"extra": {"actions": [{"command": f"patchcraft-localize-error {log_rel}"}]}})
+    outs = agent.execute_actions({"extra": {"actions": [{"command": f"cd . && patchcraft-localize-error {log_rel}"}]}})
     assert outs[0]["returncode"] == 0
     assert "src/com/shop/OrderProcessor.java:4" in outs[0]["output"]
     assert "OrderProcessor.cancelOrder" in outs[0]["output"]
+
+    # Review #13 regression: positional `cd . && patchcraft-edit <path> '{"old_str":...}'` syntax
+    ed_outs = agent.execute_actions(
+        {
+            "extra": {
+                "actions": [
+                    {
+                        "command": (
+                            "cd . && patchcraft-edit src/shop/pricing.py "
+                            '\'{"old_str":"return price * qty","new_str":"return int(price * qty)"}\''
+                        )
+                    }
+                ]
+            }
+        }
+    )
+    assert ed_outs[0]["returncode"] == 0
+    assert "int(price * qty)" in (tmp_path / "src" / "shop" / "pricing.py").read_text(encoding="utf-8")
 
     # Path escape guard
     esc = agent.execute_actions({"extra": {"actions": [{"command": "patchcraft-localize-error ../../etc/passwd"}]}})
     assert esc[0]["returncode"] == 1
     assert "Refused" in esc[0]["output"]
+
+    # Review #13 regression: pipeline-masked returncode=0 (`pytest -s | tail -100`) & pytest `Failed: DID NOT RAISE`
+    piped_pytest = (
+        "\n".join(f"[AUDIT] line {i}" for i in range(60))
+        + "\nsrc/shop/pricing.py:3:\nE       Failed: DID NOT RAISE <class 'ValueError'>\n"
+    )
+    compacted_piped, ref2 = ext.externalize({"output": piped_pytest, "returncode": 0}, step_count=3, workspace_root=tmp_path)
+    assert ref2 is not None
+    assert "STRUCTURED FAILURE LOCATIONS" in compacted_piped["output"]
+    assert "src/shop/pricing.py:3" in compacted_piped["output"]
+    assert "compute_total" in compacted_piped["output"]

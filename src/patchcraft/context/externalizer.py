@@ -99,7 +99,9 @@ class OutputExternalizer:
         error_highlights = self._extract_error_highlights(lines, head_end, tail_start)
         structured_block = ""
         structured_frame_count = 0
-        if int(output.get("returncode", 0)) != 0:
+        # Parse failure locations when returncode != 0 OR when error signals appear in output
+        # (handles bash pipelines like `pytest ... | tail -100` that mask non-zero exit codes!)
+        if int(output.get("returncode", 0)) != 0 or _ERROR_SIGNAL_RE.search(raw_text):
             diag_report = FailureDiagnosticsParser(workspace_root).parse(raw_text, max_frames=8)
             structured_frame_count = len(diag_report.frames)
             if structured_frame_count > 0:
