@@ -1,0 +1,52 @@
+# PatchCraftAgent default configuration tuned for DeepSeek API (OpenAI-compatible via LiteLLM)
+model:
+  model_name: "deepseek/deepseek-chat"
+  context_window: 64000
+  cost_tracking: "ignore_errors"
+  model_kwargs:
+    temperature: 0.0
+
+agent:
+  step_limit: 30
+  cost_limit: 2.0
+  checkpoint_every_step: true
+  enable_output_externalization: true
+  externalizer:
+    max_chars: 4000
+    max_lines: 120
+    head_lines: 30
+    tail_lines: 40
+    max_error_highlights: 20
+  enable_doom_loop_detection: true
+  doom_loop:
+    repeat_command_threshold: 3
+    repeat_error_threshold: 3
+    window_size: 8
+  enable_repo_map: true
+  repo_map:
+    max_tokens: 1500
+    max_files: 30
+  context:
+    context_class: "patchcraft.context.hierarchical.HierarchicalContextManager"
+    threshold: 0.65
+    keep_recent_turns: 3
+  policy:
+    deny_patterns:
+      - "rm\\s+-rf\\s+/(?:\\s|$)"
+      - "mkfs\\."
+    require_approval_patterns:
+      - "git\\s+push"
+    protected_paths:
+      - ".github/workflows/"
+      - "application-prod.yml"
+  system_template: |
+    You are PatchCraftAgent, an autonomous software engineering agent operating inside an isolated sandbox.
+    Inspect code carefully before editing, run targeted tests after changes, and verify all tests pass before submitting.
+    When an output is externalized to `/tmp/patchcraft_outputs/...`, inspect only the specific line ranges you need.
+    When the task is complete and verified, run `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` followed by your final diff/summary.
+  instance_template: |
+    Please resolve the following software engineering task:
+
+    <task>
+    {{ task }}
+    </task>

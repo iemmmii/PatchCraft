@@ -100,7 +100,7 @@ version = {attr = "minisweagent.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["minisweagent*"]
+include = ["minisweagent*", "patchcraft*"]
 
 [tool.setuptools.package-data]
 minisweagent = ["config/**/*"]

@@ -1,0 +1,26 @@
+[
+  {
+    "instance_id": "python__sample_calculator_001",
+    "language": "python",
+    "problem_statement": "Fix integer division rounding bug in calculator.divide() and ensure pytest passes.",
+    "docker_image": "python:3.12-slim",
+    "repo_path": "/workspace",
+    "verify_command": "pytest -q",
+    "difficulty": "easy",
+    "metadata": {
+      "track": "Track A (Python SWE-bench style)"
+    }
+  },
+  {
+    "instance_id": "java__sample_order_lock_001",
+    "language": "java",
+    "problem_statement": "Fix concurrent double inventory release in OrderService.cancelOrder() and pass mvn test.",
+    "docker_image": "maven:3.9-eclipse-temurin-17",
+    "repo_path": "/workspace",
+    "verify_command": "mvn -q test -Dtest=OrderServiceTest",
+    "difficulty": "medium",
+    "metadata": {
+      "track": "Track B (Java Maven Multi-SWE-bench style)"
+    }
+  }
+]

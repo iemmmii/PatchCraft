@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://patchcraft.local/contracts/task_command.schema.json",
+  "title": "TaskCommand",
+  "description": "Command dispatched from CraftRuntime (Java control plane) to PatchCraft (Python worker).",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "command_type",
+    "task_id",
+    "tenant_id",
+    "issued_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "command_type": {
+      "type": "string",
+      "enum": ["START", "RESUME", "CANCEL"]
+    },
+    "task_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tenant_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "issued_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "container_id": {
+      "type": ["string", "null"],
+      "description": "Pre-allocated Docker sandbox container ID from Java Warm Pool. Null means worker creates its own container."
+    },
+    "repo_path": {
+      "type": "string",
+      "default": "/workspace"
+    },
+    "problem_statement": {
+      "type": ["string", "null"]
+    },
+    "checkpoint_ref": {
+      "type": ["string", "null"],
+      "description": "Checkpoint ID or storage URI used when command_type is RESUME."
+    },
+    "approval_decision": {
+      "type": ["object", "null"],
+      "properties": {
+        "approval_id": { "type": "string" },
+        "approved": { "type": "boolean" },
+        "modified_command": { "type": ["string", "null"] },
+        "comment": { "type": ["string", "null"] },
+        "reviewer_id": { "type": ["string", "null"] }
+      },
+      "required": ["approval_id", "approved"],
+      "additionalProperties": false
+    },
+    "llm_config": {
+      "type": ["object", "null"],
+      "properties": {
+        "base_url": { "type": "string", "format": "uri" },
+        "api_key": { "type": "string" },
+        "primary_model": { "type": "string" },
+        "fast_model": { "type": ["string", "null"] }
+      },
+      "required": ["base_url", "primary_model"],
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "max_steps": { "type": "integer", "minimum": 1, "default": 40 },
+        "max_total_tokens": { "type": "integer", "minimum": 1000, "default": 120000 },
+        "max_cost_usd": { "type": "number", "minimum": 0, "default": 3.0 },
+        "command_timeout_sec": { "type": "integer", "minimum": 1, "default": 60 }
+      },
+      "additionalProperties": false
+    },
+    "policy": {
+      "type": "object",
+      "properties": {
+        "require_approval_patterns": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "protected_paths": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "deny_patterns": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,628 @@
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+from pydantic import Field
+
+from minisweagent import Environment, Model
+from minisweagent.agents.default import AgentConfig, DefaultAgent
+from minisweagent.environments.docker import DockerEnvironment
+from minisweagent.exceptions import FormatError, InterruptAgentFlow, Submitted
+
+from patchcraft.checkpoint.store import CheckpointStore
+from patchcraft.codebase.repo_map import RepoMapConfig, RepoMapGenerator
+from patchcraft.context.externalizer import ExternalizerConfig, OutputExternalizer, build_sandbox_file_writer
+from patchcraft.contracts.checkpoint import (
+    CheckpointState,
+    ExternalizedOutputRef,
+    PendingApproval,
+    RunMetrics,
+    TaskStatus,
+    TodoItem,
+)
+from patchcraft.contracts.command import ApprovalDecision, PolicyConfig
+from patchcraft.contracts.events import AgentEvent, EventType
+from patchcraft.guards.doom_loop import DoomLoopConfig, DoomLoopDetector
+from patchcraft.mcp.tool_search import ToolSearchRegistry, parse_tool_search_command
+from patchcraft.policy.guard import ApprovalRequired, CommandPolicyGuard, PolicyVerdict
+from patchcraft.sinks.base import EventSink, NullEventSink
+from patchcraft.subagent.explorer import (
+    ExplorationSubagentConfig,
+    ExplorationSubagentRunner,
+    parse_explore_command,
+)
+
+
+class PatchCraftAgentConfig(AgentConfig):
+    """AgentConfig extended with Stage 0 cloud hooks and Stage 1 ablation feature flags."""
+
+    task_id: str = ""
+    trace_id: str | None = None
+    checkpoint_every_step: bool = True
+    policy: PolicyConfig = Field(default_factory=PolicyConfig)
+
+    # Stage 1 M2: Context Engineering ablation switches
+    enable_output_externalization: bool = True
+    externalizer: ExternalizerConfig = Field(default_factory=ExternalizerConfig)
+
+    # Stage 1 M3: Reliability & Codebase awareness ablation switches
+    enable_doom_loop_detection: bool = True
+    doom_loop: DoomLoopConfig = Field(default_factory=DoomLoopConfig)
+    enable_repo_map: bool = False
+    repo_root_for_map: str | None = None
+    repo_map: RepoMapConfig = Field(default_factory=RepoMapConfig)
+
+    # Stage 1 M4: Subagent & MCP dynamic tool discovery switches
+    enable_subagent: bool = True
+    subagent: ExplorationSubagentConfig = Field(default_factory=ExplorationSubagentConfig)
+    enable_mcp_tool_search: bool = True
+
+
+class PatchCraftAgent(DefaultAgent):
+    """Cloud-ready Coding Agent built on mini-swe-agent's DefaultAgent.
+
+    Stage 0 foundations:
+    1. Structured monotonic EventSink emission (Event Sourcing & SSE compatible)
+    2. Pure-JSON CheckpointState persistence & stateless resume_from_checkpoint()
+    3. Command policy evaluation with stateless HITL ApprovalRequired suspension
+
+    Stage 1 engineering upgrades (feature-flagged for ablation studies):
+    4. OutputExternalizer: externalizes huge tool outputs & highlights error signals
+    5. HierarchicalContextManager: KV-Cache friendly rolling-tail compaction
+    6. DoomLoopDetector: detects repeated commands, A-B-A-B oscillations, & repeated errors
+    7. RepoMapGenerator: PageRank structural outline for Python & Java repos
+    """
+
+    def __init__(
+        self,
+        model: Model,
+        env: Environment,
+        *,
+        event_sink: EventSink | None = None,
+        checkpoint_store: CheckpointStore | None = None,
+        policy_guard: CommandPolicyGuard | None = None,
+        sandbox_writer: Callable[[str, str], None] | None = None,
+        subagent_model: Model | None = None,
+        tool_registry: ToolSearchRegistry | None = None,
+        config_class: type = PatchCraftAgentConfig,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(model=model, env=env, config_class=config_class, **kwargs)
+        self.config: PatchCraftAgentConfig
+        self.task_id: str = self.config.task_id or f"task_{uuid.uuid4().hex[:12]}"
+        self.event_sink: EventSink = event_sink or NullEventSink()
+        self.checkpoint_store: CheckpointStore | None = checkpoint_store
+        self.policy_guard: CommandPolicyGuard = policy_guard or CommandPolicyGuard(self.config.policy)
+        self.output_externalizer = OutputExternalizer(self.config.externalizer)
+        self.doom_loop_detector = DoomLoopDetector(self.config.doom_loop)
+        self.repo_map_generator = RepoMapGenerator(self.config.repo_map)
+        self.tool_registry: ToolSearchRegistry | None = tool_registry
+        self.subagent_runner = ExplorationSubagentRunner(
+            model=subagent_model or model,
+            env=env,
+            config=self.config.subagent,
+        )
+
+        if sandbox_writer is not None:
+            self._sandbox_writer: Callable[[str, str], None] | None = sandbox_writer
+        elif isinstance(env, DockerEnvironment):
+            self._sandbox_writer = build_sandbox_file_writer(env)
+        else:
+            self._sandbox_writer = None
+
+        self._seq_id: int = 0
+        self.latest_checkpoint_id: str | None = None
+        self.todo_items: list[TodoItem] = []
+        self.externalized_outputs: dict[str, ExternalizedOutputRef] = {}
+        self.recent_error_signatures: list[str] = []
+        self.metrics: RunMetrics = RunMetrics()
+
+    def emit_event(self, event_type: EventType, payload: dict[str, Any] | None = None) -> AgentEvent:
+        """Emit a strictly ordered immutable event to the configured EventSink."""
+        self._seq_id += 1
+        event = AgentEvent(
+            task_id=self.task_id,
+            seq_id=self._seq_id,
+            step_count=self.n_calls,
+            event_type=event_type,
+            trace_id=self.config.trace_id,
+            payload=payload or {},
+        )
+        self.event_sink.emit(event)
+        return event
+
+    def build_checkpoint(
+        self,
+        *,
+        status: TaskStatus = TaskStatus.RUNNING,
+        pending_approval: PendingApproval | None = None,
+        seq_id_override: int | None = None,
+    ) -> CheckpointState:
+        """Capture a 100% JSON-serializable snapshot of current agent state."""
+        checkpoint_id = f"ckpt_{self.n_calls:04d}_{uuid.uuid4().hex[:8]}"
+        self.metrics.cost_usd = float(self.cost)
+        return CheckpointState(
+            task_id=self.task_id,
+            checkpoint_id=checkpoint_id,
+            parent_checkpoint_id=self.latest_checkpoint_id,
+            step_count=self.n_calls,
+            seq_id=self._seq_id if seq_id_override is None else seq_id_override,
+            status=status,
+            messages=list(self.messages),
+            todo_items=list(self.todo_items),
+            externalized_outputs=dict(self.externalized_outputs),
+            recent_error_signatures=list(self.recent_error_signatures),
+            pending_approval=pending_approval,
+            metrics=self.metrics.model_copy(deep=True),
+        )
+
+    def save_checkpoint(
+        self,
+        *,
+        status: TaskStatus = TaskStatus.RUNNING,
+        pending_approval: PendingApproval | None = None,
+        reserved_trailing_events: int = 1,
+    ) -> CheckpointState:
+        """Persist checkpoint atomically before emitting CHECKPOINT_SAVED."""
+        state = self.build_checkpoint(
+            status=status,
+            pending_approval=pending_approval,
+            seq_id_override=self._seq_id + reserved_trailing_events,
+        )
+        if self.checkpoint_store is not None:
+            self.checkpoint_store.save(state)
+        self.latest_checkpoint_id = state.checkpoint_id
+        self.emit_event(
+            EventType.CHECKPOINT_SAVED,
+            {
+                "checkpoint_id": state.checkpoint_id,
+                "parent_checkpoint_id": state.parent_checkpoint_id,
+                "status": state.status.value,
+                "step_count": state.step_count,
+            },
+        )
+        return state
+
+    def _update_token_metrics(self, message: dict[str, Any]) -> None:
+        self.metrics.cost_usd = float(self.cost)
+        response = message.get("extra", {}).get("response")
+        if not isinstance(response, dict):
+            return
+        usage = response.get("usage")
+        if not isinstance(usage, dict):
+            return
+        self.metrics.prompt_tokens += int(usage.get("prompt_tokens") or 0)
+        self.metrics.completion_tokens += int(usage.get("completion_tokens") or 0)
+        prompt_details = usage.get("prompt_tokens_details") or {}
+        if isinstance(prompt_details, dict):
+            self.metrics.cached_tokens += int(prompt_details.get("cached_tokens") or 0)
+
+    def _post_process_tool_output(self, command: str, result: dict[str, Any]) -> dict[str, Any]:
+        """Apply Stage 1 output externalization and Doom Loop detection on raw tool results."""
+        processed = result
+        raw_output_for_doom = str(result.get("output", ""))
+        returncode = int(result.get("returncode", -1))
+
+        if self.config.enable_output_externalization:
+            processed, ext_ref = self.output_externalizer.externalize(
+                processed,
+                step_count=self.n_calls,
+                sandbox_writer=self._sandbox_writer,
+            )
+            if ext_ref is not None:
+                self.externalized_outputs[ext_ref.ref_id] = ext_ref
+                extra = processed.get("extra") or {}
+                original_chars = int(extra.get("original_chars", ext_ref.total_chars))
+                compacted_chars = int(extra.get("compacted_chars", len(str(processed.get("output", "")))))
+                self.emit_event(
+                    EventType.OUTPUT_EXTERNALIZED,
+                    {
+                        "ref_id": ext_ref.ref_id,
+                        "path_in_sandbox": ext_ref.path_in_sandbox,
+                        "original_chars": original_chars,
+                        "compacted_chars": compacted_chars,
+                        "chars_saved": max(0, original_chars - compacted_chars),
+                    },
+                )
+
+        if self.config.enable_doom_loop_detection:
+            alert = self.doom_loop_detector.record_and_check(
+                command,
+                returncode=returncode,
+                output_text=raw_output_for_doom,
+            )
+            self.recent_error_signatures = self.doom_loop_detector.export_error_signatures()
+            if alert.triggered:
+                self.metrics.doom_loop_triggers += 1
+                self.emit_event(
+                    EventType.DOOM_LOOP_DETECTED,
+                    {
+                        "trigger_type": alert.trigger_type.value if alert.trigger_type else "UNKNOWN",
+                        "signature": alert.signature,
+                        "count": alert.count,
+                    },
+                )
+                processed = dict(processed)
+                base_out = str(processed.get("output", ""))
+                processed["output"] = f"{base_out}\n\n{alert.nudge_message}".strip()
+
+        return processed
+
+    def query(self) -> dict:
+        message = super().query()
+        self._update_token_metrics(message)
+        self.emit_event(
+            EventType.THOUGHT,
+            {
+                "content": message.get("content") or "",
+                "n_actions": len(message.get("extra", {}).get("actions", [])),
+                "cost_usd": message.get("extra", {}).get("cost", 0.0),
+            },
+        )
+        return message
+
+    def execute_actions(self, message: dict) -> list[dict]:
+        actions = message.get("extra", {}).get("actions", [])
+        outputs: list[dict[str, Any]] = []
+
+        for action in actions:
+            tool_name = str(action.get("tool_name", "bash"))
+            command = str(action.get("command", ""))
+
+            # Stage 1 M4: Intercept isolated read-only subagent exploration
+            explore_query = (
+                str(action.get("query", "")).strip()
+                if tool_name == "explore_subagent"
+                else parse_explore_command(command)
+            )
+            if self.config.enable_subagent and explore_query:
+                self.emit_event(EventType.SUBAGENT_STARTED, {"query": explore_query})
+                report = self.subagent_runner.explore(explore_query)
+                self.cost += report.cost_usd
+                self.metrics.cost_usd = float(self.cost)
+                self.emit_event(
+                    EventType.SUBAGENT_FINISHED,
+                    {
+                        "subagent_id": report.subagent_id,
+                        "exit_status": report.exit_status,
+                        "steps_used": report.steps_used,
+                        "cost_usd": report.cost_usd,
+                        "blocked_commands": len(report.blocked_commands),
+                    },
+                )
+                outputs.append(
+                    {
+                        "output": report.to_observation_text(),
+                        "returncode": 0,
+                        "exception_info": "",
+                    }
+                )
+                continue
+
+            # Stage 1 M4: Intercept progressive MCP tool search
+            search_query = (
+                str(action.get("query", "")).strip()
+                if tool_name == "search_mcp_tools"
+                else parse_tool_search_command(command)
+            )
+            if self.config.enable_mcp_tool_search and self.tool_registry is not None and search_query:
+                top_k = int(action.get("top_k", 5))
+                hits = self.tool_registry.search(search_query, top_k=top_k)
+                payload_text = json.dumps([h.model_dump(mode="json") for h in hits], indent=2)
+                self.emit_event(
+                    EventType.TOOL_CALL,
+                    {"tool_name": "search_mcp_tools", "query": search_query, "hits": len(hits)},
+                )
+                outputs.append(
+                    {
+                        "output": f"[MCP TOOL SEARCH RESULTS: {len(hits)} hits]\n{payload_text}",
+                        "returncode": 0,
+                        "exception_info": "",
+                    }
+                )
+                continue
+
+            evaluation = self.policy_guard.evaluate(command)
+
+            self.emit_event(
+                EventType.TOOL_CALL,
+                {
+                    "tool_name": tool_name,
+                    "command": command,
+                    "verdict": evaluation.verdict.value,
+                },
+            )
+
+            if evaluation.verdict == PolicyVerdict.DENY:
+                blocked_output = {
+                    "output": f"[POLICY DENIED] {evaluation.reason}",
+                    "returncode": 126,
+                    "exception_info": "PolicyDenied",
+                }
+                self.emit_event(
+                    EventType.TOOL_RESULT,
+                    {
+                        "tool_name": tool_name,
+                        "returncode": 126,
+                        "blocked": True,
+                        "reason": evaluation.reason,
+                    },
+                )
+                outputs.append(blocked_output)
+                continue
+
+            if evaluation.verdict == PolicyVerdict.REQUIRE_APPROVAL:
+                approval_id = f"appr_{uuid.uuid4().hex[:12]}"
+                pending = PendingApproval(
+                    approval_id=approval_id,
+                    tool_name=tool_name,
+                    command=command,
+                    risk_reason=evaluation.reason,
+                    raw_action=dict(action),
+                )
+                ckpt = self.save_checkpoint(
+                    status=TaskStatus.WAITING_APPROVAL,
+                    pending_approval=pending,
+                    reserved_trailing_events=2,
+                )
+                self.emit_event(
+                    EventType.APPROVAL_REQUIRED,
+                    {
+                        "approval_id": approval_id,
+                        "checkpoint_id": ckpt.checkpoint_id,
+                        "tool_name": tool_name,
+                        "command": command,
+                        "risk_reason": evaluation.reason,
+                    },
+                )
+                raise ApprovalRequired(
+                    approval_id=approval_id,
+                    checkpoint_id=ckpt.checkpoint_id,
+                    command=command,
+                    risk_reason=evaluation.reason,
+                )
+
+            try:
+                raw_result = self.env.execute(action)
+            except Submitted:
+                self.emit_event(
+                    EventType.TOOL_RESULT,
+                    {"tool_name": tool_name, "returncode": 0, "submitted": True},
+                )
+                raise
+
+            processed_result = self._post_process_tool_output(command, raw_result)
+            self.emit_event(
+                EventType.TOOL_RESULT,
+                {
+                    "tool_name": tool_name,
+                    "returncode": processed_result.get("returncode", -1),
+                    "output_chars": len(str(processed_result.get("output", ""))),
+                    "exception_info": processed_result.get("exception_info", ""),
+                },
+            )
+            outputs.append(processed_result)
+
+        return self.add_messages(*self.model.format_observation_messages(message, outputs, self.get_template_vars()))
+
+    def _run_loop(self) -> dict:
+        try:
+            while True:
+                try:
+                    self.step()
+                    self.n_consecutive_format_errors = 0
+                    if self.config.checkpoint_every_step and self.checkpoint_store is not None:
+                        self.save_checkpoint(status=TaskStatus.RUNNING)
+                except ApprovalRequired as e:
+                    self.save(self.config.output_path)
+                    return dict(e.messages[-1].get("extra", {}))
+                except FormatError as e:
+                    self.cost += e.messages[0].get("extra", {}).get("cost", 0.0)
+                    self.n_consecutive_format_errors += 1
+                    if 0 < self.config.max_consecutive_format_errors <= self.n_consecutive_format_errors:
+                        self.add_messages(
+                            *e.messages,
+                            {
+                                "role": "exit",
+                                "content": "RepeatedFormatError",
+                                "extra": {"exit_status": "RepeatedFormatError", "submission": ""},
+                            },
+                        )
+                    else:
+                        self.add_messages(*e.messages)
+                except InterruptAgentFlow as e:
+                    self.add_messages(*e.messages)
+                except Exception as e:
+                    self.handle_uncaught_exception(e)
+                    self.save_checkpoint(status=TaskStatus.FAILED)
+                    self.emit_event(
+                        EventType.TASK_FAILED,
+                        {"exit_status": type(e).__name__, "error": str(e)},
+                    )
+                    raise
+                finally:
+                    self.save(self.config.output_path)
+
+                if self.messages and self.messages[-1].get("role") == "exit":
+                    exit_extra = self.messages[-1].get("extra", {})
+                    exit_status = exit_extra.get("exit_status", "")
+                    if exit_status == "Submitted":
+                        self.save_checkpoint(status=TaskStatus.COMPLETED)
+                        self.emit_event(
+                            EventType.TASK_FINISHED,
+                            {
+                                "exit_status": exit_status,
+                                "submission_chars": len(str(exit_extra.get("submission", ""))),
+                                "metrics": self.metrics.model_dump(mode="json"),
+                            },
+                        )
+                    else:
+                        self.save_checkpoint(status=TaskStatus.FAILED)
+                        self.emit_event(
+                            EventType.TASK_FAILED,
+                            {
+                                "exit_status": exit_status,
+                                "metrics": self.metrics.model_dump(mode="json"),
+                            },
+                        )
+                    return dict(exit_extra)
+        finally:
+            self.event_sink.flush()
+
+    def run(self, task: str = "", **kwargs: Any) -> dict:
+        """Start a fresh run, optionally injecting a static RepoMap into the initial task prefix."""
+        repo_map_text = ""
+        if self.config.enable_repo_map and self.config.repo_root_for_map:
+            repo_map_text = self.repo_map_generator.render(self.config.repo_root_for_map, query_text=task)
+
+        mcp_catalog_text = ""
+        if (
+            self.config.enable_mcp_tool_search
+            and self.tool_registry is not None
+            and self.tool_registry.is_progressive_mode
+        ):
+            mcp_catalog_text = self.tool_registry.render_compact_catalog()
+
+        self.extra_template_vars |= {
+            "task": task,
+            "repo_map": repo_map_text,
+            "mcp_tool_catalog": mcp_catalog_text,
+            **kwargs,
+        }
+        self.messages = []
+        user_content = self._render_template(self.config.instance_template)
+        if repo_map_text and "<repo_map>" not in user_content:
+            user_content = f"{user_content}\n\n{repo_map_text}"
+        if mcp_catalog_text and "<mcp_tool_catalog>" not in user_content:
+            user_content = f"{user_content}\n\n{mcp_catalog_text}"
+
+        self.add_messages(
+            self.model.format_message(role="system", content=self._render_template(self.config.system_template)),
+            self.model.format_message(role="user", content=user_content),
+        )
+        self.emit_event(
+            EventType.TASK_STARTED,
+            {"task": task, "mode": "fresh", "repo_map_chars": len(repo_map_text)},
+        )
+        return self._run_loop()
+
+    def resume_from_checkpoint(
+        self,
+        checkpoint_id: str,
+        *,
+        approval_decision: ApprovalDecision | None = None,
+        min_seq_id: int | None = None,
+        **kwargs: Any,
+    ) -> dict:
+        """Statelessly restore a CheckpointState on any worker and continue execution."""
+        if self.checkpoint_store is None:
+            raise ValueError("checkpoint_store must be configured to resume from checkpoint.")
+
+        state = self.checkpoint_store.load(self.task_id, checkpoint_id)
+        self.extra_template_vars |= kwargs
+        self.messages = list(state.messages)
+        self.n_calls = state.step_count
+        self.cost = state.metrics.cost_usd
+        self._seq_id = max(state.seq_id, min_seq_id or 0)
+        self.latest_checkpoint_id = state.checkpoint_id
+        self.todo_items = list(state.todo_items)
+        self.externalized_outputs = dict(state.externalized_outputs)
+        self.recent_error_signatures = list(state.recent_error_signatures)
+        self.doom_loop_detector.restore_error_signatures(self.recent_error_signatures)
+        self.metrics = state.metrics.model_copy(deep=True)
+
+        self.emit_event(
+            EventType.TASK_STARTED,
+            {
+                "mode": "resume",
+                "checkpoint_id": checkpoint_id,
+                "previous_status": state.status.value,
+            },
+        )
+
+        if state.status == TaskStatus.WAITING_APPROVAL:
+            pending = state.pending_approval
+            if pending is None:
+                raise ValueError(f"Checkpoint {checkpoint_id} is WAITING_APPROVAL but has no pending_approval.")
+            if approval_decision is None:
+                raise ValueError("approval_decision is required when resuming a WAITING_APPROVAL checkpoint.")
+            if approval_decision.approval_id != pending.approval_id:
+                raise ValueError(
+                    f"Approval ID mismatch: expected '{pending.approval_id}', got '{approval_decision.approval_id}'."
+                )
+            if not self.messages:
+                raise ValueError(f"Checkpoint {checkpoint_id} has empty message history.")
+
+            last_assistant_msg = self.messages[-1]
+            if approval_decision.approved:
+                exec_action = dict(pending.raw_action)
+                if approval_decision.modified_command:
+                    exec_action["command"] = approval_decision.modified_command
+                command = str(exec_action.get("command", ""))
+                self.emit_event(
+                    EventType.TOOL_CALL,
+                    {
+                        "tool_name": pending.tool_name,
+                        "command": command,
+                        "verdict": "APPROVED",
+                        "approval_id": pending.approval_id,
+                    },
+                )
+                try:
+                    raw_output = self.env.execute(exec_action)
+                except Submitted as e:
+                    self.emit_event(
+                        EventType.TOOL_RESULT,
+                        {"tool_name": pending.tool_name, "returncode": 0, "submitted": True},
+                    )
+                    self.add_messages(*e.messages)
+                    self.save_checkpoint(status=TaskStatus.COMPLETED)
+                    exit_extra = dict(e.messages[-1].get("extra", {}))
+                    self.emit_event(
+                        EventType.TASK_FINISHED,
+                        {
+                            "exit_status": exit_extra.get("exit_status", "Submitted"),
+                            "submission_chars": len(str(exit_extra.get("submission", ""))),
+                            "metrics": self.metrics.model_dump(mode="json"),
+                        },
+                    )
+                    self.save(self.config.output_path)
+                    self.event_sink.flush()
+                    return exit_extra
+
+                output = self._post_process_tool_output(command, raw_output)
+                self.emit_event(
+                    EventType.TOOL_RESULT,
+                    {
+                        "tool_name": pending.tool_name,
+                        "returncode": output.get("returncode", -1),
+                        "output_chars": len(str(output.get("output", ""))),
+                        "approved": True,
+                    },
+                )
+            else:
+                comment = approval_decision.comment or "No comment provided."
+                output = {
+                    "output": f"[APPROVAL REJECTED] Reviewer rejected command '{pending.command}'. Comment: {comment}",
+                    "returncode": 126,
+                    "exception_info": "ApprovalRejected",
+                }
+                self.emit_event(
+                    EventType.TOOL_RESULT,
+                    {
+                        "tool_name": pending.tool_name,
+                        "returncode": 126,
+                        "approved": False,
+                        "comment": comment,
+                    },
+                )
+
+            self.add_messages(
+                *self.model.format_observation_messages(last_assistant_msg, [output], self.get_template_vars())
+            )
+            self.save_checkpoint(status=TaskStatus.RUNNING)
+
+        return self._run_loop()
