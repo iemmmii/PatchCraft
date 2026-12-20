@@ -129,6 +129,21 @@ def verify_patch(
         raise typer.Exit(code=1)
 
 
+@app.command(name="inspect")
+def inspect_trajectory(
+    artifact: str = typer.Argument(..., help="Path to a PatchCraft JsonlEventSink (.jsonl) or CheckpointState (.json) file"),
+    as_json: bool = typer.Option(False, "--json", help="Emit raw JSON report instead of Markdown"),
+) -> None:
+    """Profile a PatchCraft run: KV-Cache hit/break detection, token breakdown, HITL waits, and guard metrics."""
+    from patchcraft.eval import TrajectoryAnalyzer
+
+    report = TrajectoryAnalyzer().analyze_file(artifact)
+    if as_json:
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        typer.echo(report.render_markdown())
+
+
 @app.command(name="mcp-server")
 def mcp_server(
     repo: str = typer.Option(".", "--repo", "-r", help="Repository root directory to expose via MCP JSON-RPC 2.0"),
