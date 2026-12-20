@@ -82,7 +82,7 @@ _DEFAULT_RULES: tuple[_SecurityRule, ...] = (
     _SecurityRule(
         rule_id="PY_CODE_EXECUTION",
         severity=FindingSeverity.HIGH,
-        pattern=re.compile(r"\b(?:eval|exec)\s*\("),
+        pattern=re.compile(r"(?<![.\w])(?:eval|exec)\s*\("),
         message="Dynamic code execution sink (`eval`/`exec`) introduced.",
     ),
     _SecurityRule(
@@ -131,7 +131,12 @@ class PatchSecurityScanner:
                 continue
             if raw_line.startswith("+"):
                 added_content = raw_line[1:]
+                stripped = added_content.strip()
+                is_comment = stripped.startswith("#") or stripped.startswith("//") or stripped.startswith("*")
                 for rule in self.rules:
+                    is_secret_rule = rule.rule_id.startswith("SECRET_")
+                    if is_comment and not is_secret_rule:
+                        continue
                     if rule.pattern.search(added_content):
                         findings.append(
                             SecurityFinding(
@@ -140,7 +145,7 @@ class PatchSecurityScanner:
                                 file_path=current_file,
                                 line=max(1, curr_line),
                                 message=rule.message,
-                                snippet=added_content.strip()[:120],
+                                snippet="[REDACTED SECRET]" if is_secret_rule else stripped[:120],
                             )
                         )
                 curr_line += 1

@@ -33,6 +33,22 @@ diff --git a/app.py b/app.py
     assert report.critical_count == 1
     assert report.high_count == 1
     assert all(f.severity in set(FindingSeverity) for f in report.findings)
+    # Audit fix #1: SECRET findings MUST redact raw secret material in snippet
+    secret_finding = next(f for f in report.findings if f.rule_id == "SECRET_API_KEY")
+    assert secret_finding.snippet == "[REDACTED SECRET]"
+    assert "sk-LEAKED" not in secret_finding.snippet
+
+    # Audit fix #1b: method calls like regex.exec(line) and comments about eval() must NOT false-positive
+    safe_diff = """\
+diff --git a/parser.ts b/parser.ts
+--- a/parser.ts
++++ b/parser.ts
+@@ -1,2 +1,4 @@
++// Do not use eval() in production parsers
++const match = pattern.exec(inputLine);
+"""
+    safe_report = PatchSecurityScanner().scan_diff(safe_diff)
+    assert safe_report.clean is True, f"Unexpected false positive: {safe_report.findings}"
 
     patch_file = tmp_path / "bad.patch"
     patch_file.write_text(sample_diff, encoding="utf-8")

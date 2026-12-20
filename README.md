@@ -17,7 +17,7 @@ It is designed as **Project 1 (Python Agent Execution Kernel)** of a dual-projec
 | **Context Engineering** | `context/externalizer.py`, `context/hierarchical.py` | Externalizes oversized tool logs (`>4000` chars / `>120` lines) with Python/Java error highlights + `sed -n` pointers; KV-Cache friendly hierarchical compaction preserving static prefix & rolling verbatim recent turns. |
 | **Codebase Awareness & Guardrails** | `codebase/repo_map.py`, `codebase/treesitter_extractor.py`, `guards/doom_loop.py` | Aider-inspired PageRank structural `<repo_map>` powered by real **Tree-sitter AST** (**Python, Java, TypeScript/TSX**) + **Go** extractor with graceful fallback & Issue-mention boost; `DoomLoopDetector` catching repeated commands, `A-B-A-B` oscillations, and normalized error loops. |
 | **Subagent & Real MCP JSON-RPC 2.0** | `subagent/explorer.py`, `mcp/tool_search.py`, `mcp/jsonrpc_client.py`, `mcp/stdio_server.py` | Read-only isolated exploration subagents (sync & parallel); real **JSON-RPC 2.0 MCP Client & Server** (`StdioMcpClient` / `HttpMcpClient` / `PatchCraftMcpServer`) + BM25 `ToolSearchRegistry` progressive schema disclosure wired directly into `PatchCraftAgent`. |
-| **Safe Editing & Diagnostics** | `tools/editor.py`, `codebase/diagnostics.py` | Unique-match `StructuredFileEditor` with workspace escape protection, pre-edit `.patchcraft_backups/` rollback, and instant Python/Java syntax diagnostics. |
+| **Safe Editing, Security & Diagnostics** | `tools/editor.py`, `guards/patch_security.py`, `codebase/diagnostics.py` | Unique-match & atomic multi-file `StructuredFileEditor` (`patchcraft-apply-batch` with AST rollback), diff-only `PatchSecurityScanner` (`patchcraft scan-patch` + `SubmissionGuard` gate blocking leaked secrets/injection sinks with redacted reports), and zero-latency Python/Java/TS/JSON/YAML syntax diagnostics. |
 | **Ablation, Holdout Verifier & Best-of-N** | `eval/runner.py`, `eval/verifier.py`, `agents/best_of_n.py`, `eval/swebench_adapter.py` | Built-in `v0_baseline -> v3_full` ablation runner, SWE-bench-style `HoldoutPatchVerifier` (anti-test-tampering + isolated worktree holdout test patch verification), and Test-Time Scaling parallel `BestOfNSolver` ranking verified minimal-churn winners across concurrent worktrees. |
 
 ---
@@ -32,23 +32,23 @@ PatchCraft/
 │   └── patchcraft/                 # PatchCraft engineering engine
 │       ├── agents/                 # PatchCraftAgent (cloud hooks + ablation switches) & parallel BestOfNSolver
 │       ├── checkpoint/             # Atomic CheckpointStore
-│       ├── cli/                    # `patchcraft` Typer CLI (repomap, verify-patch, worker, mcp-server, version)
-│       ├── codebase/               # Tree-sitter Python/Java/TS + Go PageRank RepoMap & diagnostics
+│       ├── cli/                    # `patchcraft` Typer CLI (repomap, select-tests, scan-patch, pr-summary, inspect, doctor, verify-patch, worker, mcp-server)
+│       ├── codebase/               # Tree-sitter Python/Java/TS + Go PageRank RepoMap, symbol search, AST AffectedTestSelector & diagnostics
 │       ├── config/                 # DeepSeek YAML configuration
 │       ├── context/                # OutputExternalizer & HierarchicalContextManager
 │       ├── contracts/              # Pydantic v2 models validated against contracts/*.schema.json
 │       ├── environments/           # AttachableDockerEnvironment, LocalWorkspaceEnvironment & GitWorktreeManager
-│       ├── eval/                   # AblationEvalRunner, HoldoutPatchVerifier, live DeepSeek bench & SWE-bench adapter
-│       ├── guards/                 # DoomLoopDetector
+│       ├── eval/                   # AblationEvalRunner, HoldoutPatchVerifier, TrajectoryAnalyzer, PrReportGenerator & live DeepSeek benches
+│       ├── guards/                 # DoomLoopDetector, SubmissionGuard & diff-only PatchSecurityScanner
 │       ├── mcp/                    # Real JSON-RPC 2.0 Stdio/HTTP MCP Client, PatchCraftMcpServer & ToolSearchRegistry
 │       ├── memory/                 # BM25 cross-task EpisodicMemoryStore & trajectory lesson distillation
 │       ├── policy/                 # Hardened CommandPolicyGuard (obfuscation & secret-exfil defense) & ApprovalRequired
 │       ├── sinks/                  # EventSink, JsonlEventSink & RedisStreamEventSink
 │       ├── subagent/               # Read-only ExplorationSubagentRunner
-│       ├── tools/                  # StructuredFileEditor (unique match + rollback + diagnostics)
+│       ├── tools/                  # StructuredFileEditor (unique match + atomic batch + rollback + diagnostics)
 │       └── worker/                 # Stateless PatchCraftRedisWorker
 ├── Dockerfile                      # Production Python 3.12-slim distributed worker image
-└── tests/patchcraft/               # 66 deterministic unit, Tree-sitter AST/Diagnostics/SymbolSearch/AffectedTestSelector, Atomic Batch Editor, PR Summary & TypeScript, Cooperative Cancel & Doctor CLI, Java 17 Holdout Harness, Trajectory Inspector, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
+└── tests/patchcraft/               # 68 deterministic unit, Diff Security Scanner, Tree-sitter AST/Diagnostics/SymbolSearch/AffectedTestSelector, Atomic Batch Editor, PR Summary & TypeScript, Cooperative Cancel & Doctor CLI, Java 17 Holdout Harness, Trajectory Inspector, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
 ```
 
 ---

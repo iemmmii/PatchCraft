@@ -2,6 +2,7 @@
 
 ### Summary of Changes
 - **Modified Files**: `2` | **Diff Churn**: `+44 / -16` (`60` lines)
+- **Diff Security Scan**: `CLEAN (0 findings)`
 - **Holdout Verification**: `PASS` (`javac + java OrderProcessorHoldoutTest (16 threads)`)
 - **Agent Telemetry**: `5` steps | KV-Cache Hit `72.8%` | Cost `$0.00113`
 
