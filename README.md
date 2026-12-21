@@ -32,8 +32,8 @@ PatchCraft/
 │   └── patchcraft/                 # PatchCraft engineering engine
 │       ├── agents/                 # PatchCraftAgent (cloud hooks + ablation switches) & parallel BestOfNSolver
 │       ├── checkpoint/             # Atomic CheckpointStore
-│       ├── cli/                    # `patchcraft` Typer CLI (repomap, select-tests, parse-errors, scan-patch, pr-summary, inspect, doctor, verify-patch, worker, mcp-server)
-│       ├── codebase/               # Tree-sitter Python/Java/TS + Go PageRank RepoMap, symbol search, FailureDiagnosticsParser, AST AffectedTestSelector & diagnostics
+│       ├── cli/                    # `patchcraft` Typer CLI (repomap, read-symbol, select-tests, parse-errors, scan-patch, pr-summary, inspect, doctor, verify-patch, worker, mcp-server)
+│       ├── codebase/               # Tree-sitter Python/Java/TS + Go PageRank RepoMap, symbol search, SymbolContextReader, FailureDiagnosticsParser, AST AffectedTestSelector & diagnostics
 │       ├── config/                 # DeepSeek YAML configuration
 │       ├── context/                # OutputExternalizer & HierarchicalContextManager
 │       ├── contracts/              # Pydantic v2 models validated against contracts/*.schema.json
@@ -48,7 +48,7 @@ PatchCraft/
 │       ├── tools/                  # StructuredFileEditor (unique match + atomic batch + rollback + diagnostics)
 │       └── worker/                 # Stateless PatchCraftRedisWorker
 ├── Dockerfile                      # Production Python 3.12-slim distributed worker image
-└── tests/patchcraft/               # 70 deterministic unit, FailureDiagnosticsParser, Diff Security Scanner, Tree-sitter AST/Diagnostics/SymbolSearch/AffectedTestSelector, Atomic Batch Editor, PR Summary & TypeScript, Cooperative Cancel & Doctor CLI, Java 17 Holdout Harness, Trajectory Inspector, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
+└── tests/patchcraft/               # 72 deterministic unit, SymbolContextReader, FailureDiagnosticsParser, Diff Security Scanner, Tree-sitter AST/Diagnostics/SymbolSearch/AffectedTestSelector, Atomic Batch Editor, PR Summary & TypeScript, Cooperative Cancel & Doctor CLI, Java 17 Holdout Harness, Trajectory Inspector, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
 ```
 
 ---

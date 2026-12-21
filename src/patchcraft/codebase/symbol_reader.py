@@ -96,18 +96,19 @@ class SymbolContextReader:
         return imports
 
     @staticmethod
-    def _expand_leading_doc_comment(lines: list[str], start_line: int) -> int:
+    def _expand_leading_doc_comment(lines: list[str], start_line: int, *, max_leading: int = 20) -> int:
         """Include immediately preceding JavaDoc/block comment or comment header above the symbol."""
         idx = start_line - 2  # 0-based line immediately above start_line
         if idx < 0:
             return start_line
-        # Walk up through trailing comment/annotation lines
         cur = start_line
-        while idx >= 0:
+        steps = 0
+        while idx >= 0 and steps < max_leading:
             s = lines[idx].strip()
             if s.startswith(("@", "//", "#", "/*", "*", "*/")):
                 cur = idx + 1
                 idx -= 1
+                steps += 1
                 if s.startswith("/*"):
                     break
             else:
@@ -145,6 +146,8 @@ class SymbolContextReader:
                 continue
             rel = fpath.relative_to(self.workspace_root).as_posix()
             try:
+                if fpath.stat().st_size > 2 * 1024 * 1024:
+                    continue
                 source = fpath.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
