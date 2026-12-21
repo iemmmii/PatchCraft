@@ -47,6 +47,7 @@ from patchcraft.subagent.explorer import (
     parse_explore_command,
 )
 from patchcraft.tools.editor import StructuredFileEditor
+from patchcraft.tools.snapshot import WorkspaceSnapshotManager
 
 
 class PatchCraftAgentConfig(AgentConfig):
@@ -134,6 +135,10 @@ class PatchCraftAgent(DefaultAgent):
         self.file_editor: StructuredFileEditor | None = (
             StructuredFileEditor(editor_root) if editor_root else None
         )
+        self.snapshot_manager: WorkspaceSnapshotManager | None = (
+            WorkspaceSnapshotManager(self.workspace_root) if self.workspace_root else None
+        )
+        self._batch_snapshot_seq: int = 0
         self.codebase_search: CodebaseSearchIndex | None = (
             CodebaseSearchIndex(editor_root) if editor_root else None
         )
@@ -360,8 +365,17 @@ class PatchCraftAgent(DefaultAgent):
                 parsed = self._parse_json_cli_arg(stripped_cmd.removeprefix("patchcraft-apply-batch "))
                 edits = parsed.get("edits", []) if isinstance(parsed, dict) else parsed
                 fail_on_syntax = bool(parsed.get("fail_on_syntax_error", True)) if isinstance(parsed, dict) else True
+                auto_snap_note = ""
+                if self.snapshot_manager is not None and self.snapshot_manager.is_git_repo():
+                    try:
+                        self._batch_snapshot_seq += 1
+                        snap_label = f"auto_pre_batch_{self._batch_snapshot_seq}"
+                        snap = self.snapshot_manager.save(snap_label)
+                        auto_snap_note = f"\n[SNAPSHOT] Saved pre-batch rollback point '{snap.label}' (tree={snap.tree_oid[:12]}). Restore via `patchcraft-snapshot restore {snap.label}` if tests regress."
+                    except Exception:
+                        auto_snap_note = ""
                 batch_res = self.file_editor.apply_batch(edits, fail_on_syntax_error=fail_on_syntax)
-                return {"output": batch_res.message, "returncode": 0 if batch_res.ok else 1, "exception_info": ""}
+                return {"output": batch_res.message + (auto_snap_note if batch_res.ok else ""), "returncode": 0 if batch_res.ok else 1, "exception_info": ""}
             if stripped_cmd == "patchcraft-diff":
                 return {"output": self.file_editor.diff_summary(), "returncode": 0, "exception_info": ""}
             if stripped_cmd.startswith("patchcraft-rollback "):
@@ -371,6 +385,46 @@ class PatchCraftAgent(DefaultAgent):
             return {"output": f"Unknown editor command: {stripped_cmd}", "returncode": 2, "exception_info": ""}
         except Exception as exc:
             return {"output": f"[EDITOR ERROR] {exc}", "returncode": 1, "exception_info": str(exc)}
+
+    def _run_snapshot_command(self, stripped_cmd: str) -> dict[str, Any]:
+        """Handle `patchcraft-snapshot save|list|diff|restore` commands cleanly."""
+        assert self.snapshot_manager is not None
+        try:
+            if stripped_cmd == "patchcraft-snapshot list":
+                return {"output": self.snapshot_manager.format_list(), "returncode": 0, "exception_info": ""}
+            if stripped_cmd.startswith("patchcraft-snapshot save "):
+                label = stripped_cmd.removeprefix("patchcraft-snapshot save ").strip()
+                snap = self.snapshot_manager.save(label)
+                self.emit_event(EventType.TOOL_CALL, {"tool_name": "snapshot_save", "label": snap.label, "tree_oid": snap.tree_oid[:12]})
+                return {
+                    "output": f"[SNAPSHOT SAVED] '{snap.label}' (tree={snap.tree_oid[:12]}, files={snap.files_tracked})",
+                    "returncode": 0,
+                    "exception_info": "",
+                }
+            if stripped_cmd.startswith("patchcraft-snapshot diff "):
+                label = stripped_cmd.removeprefix("patchcraft-snapshot diff ").strip()
+                diff_text = self.snapshot_manager.diff_since(label)
+                return {
+                    "output": diff_text or f"[SNAPSHOT DIFF] Working tree matches snapshot '{label}' (no changes).",
+                    "returncode": 0,
+                    "exception_info": "",
+                }
+            if stripped_cmd.startswith("patchcraft-snapshot restore "):
+                label = stripped_cmd.removeprefix("patchcraft-snapshot restore ").strip()
+                snap = self.snapshot_manager.restore(label)
+                self.emit_event(EventType.TOOL_CALL, {"tool_name": "snapshot_restore", "label": snap.label, "tree_oid": snap.tree_oid[:12]})
+                return {
+                    "output": f"[SNAPSHOT RESTORED] Working tree reverted to '{snap.label}' (tree={snap.tree_oid[:12]}).",
+                    "returncode": 0,
+                    "exception_info": "",
+                }
+            return {
+                "output": "[SNAPSHOT ERROR] Usage: patchcraft-snapshot <save|list|diff|restore> [label]",
+                "returncode": 2,
+                "exception_info": "",
+            }
+        except Exception as exc:
+            return {"output": f"[SNAPSHOT ERROR] {exc}", "returncode": 1, "exception_info": str(exc)}
 
     def _run_todo_command(self, stripped_cmd: str) -> dict[str, Any]:
         """Manage persistent CheckpointState.todo_items (`patchcraft-todo set|update|list`)."""
@@ -578,6 +632,14 @@ class PatchCraftAgent(DefaultAgent):
                     refs = self.codebase_search.find_references(sym)
                     self.emit_event(EventType.TOOL_CALL, {"tool_name": "find_refs", "symbol": sym, "hits": len(refs)})
                     outputs.append({"output": CodebaseSearchIndex.format_references(refs, sym), "returncode": 0, "exception_info": ""})
+                continue
+
+            # Stage 1 M4: Intercept non-destructive Git workspace snapshots (`patchcraft-snapshot save|list|diff|restore`)
+            if self.snapshot_manager is not None and (
+                vcmd == "patchcraft-snapshot list" or vcmd.startswith("patchcraft-snapshot ")
+            ):
+                snap_out = self._run_snapshot_command(vcmd)
+                outputs.append(snap_out)
                 continue
 
             # Stage 1 M4: Intercept persistent Todo execution planner (`patchcraft-todo set|update|list`)
