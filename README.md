@@ -45,10 +45,10 @@ PatchCraft/
 │       ├── policy/                 # Hardened CommandPolicyGuard (obfuscation & secret-exfil defense) & ApprovalRequired
 │       ├── sinks/                  # EventSink, JsonlEventSink & RedisStreamEventSink
 │       ├── subagent/               # Read-only ExplorationSubagentRunner
-│       ├── tools/                  # StructuredFileEditor (unique match + atomic batch + rollback + diagnostics)
+│       ├── tools/                  # StructuredFileEditor (unique match + atomic batch + rollback) & pure-Git WorkspaceSnapshotManager (`patchcraft-snapshot`)
 │       └── worker/                 # Stateless PatchCraftRedisWorker
 ├── Dockerfile                      # Production Python 3.12-slim distributed worker image
-└── tests/patchcraft/               # 72 deterministic unit, SymbolContextReader, FailureDiagnosticsParser, Diff Security Scanner, Tree-sitter AST/Diagnostics/SymbolSearch/AffectedTestSelector, Atomic Batch Editor, PR Summary & TypeScript, Cooperative Cancel & Doctor CLI, Java 17 Holdout Harness, Trajectory Inspector, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
+└── tests/patchcraft/               # 74 deterministic unit, WorkspaceSnapshotManager, SymbolContextReader, FailureDiagnosticsParser, Diff Security Scanner, Tree-sitter AST/Diagnostics/SymbolSearch/AffectedTestSelector, Atomic Batch Editor, PR Summary & TypeScript, Cooperative Cancel & Doctor CLI, Java 17 Holdout Harness, Trajectory Inspector, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
 ```
 
 ---

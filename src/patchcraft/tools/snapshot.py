@@ -75,9 +75,12 @@ class WorkspaceSnapshotManager:
 
         with tempfile.TemporaryDirectory(prefix="pc_git_idx_") as tmp_dir:
             tmp_index = Path(tmp_dir) / "index"
-            real_index = self.workspace_root / ".git" / "index"
-            if real_index.is_file():
-                shutil.copy2(real_index, tmp_index)
+            idx_path_res = self._run_git(["rev-parse", "--git-path", "index"])
+            if idx_path_res.returncode == 0 and idx_path_res.stdout.strip():
+                raw_idx = Path(idx_path_res.stdout.strip())
+                real_index = raw_idx if raw_idx.is_absolute() else (self.workspace_root / raw_idx)
+                if real_index.is_file():
+                    shutil.copy2(real_index, tmp_index)
 
             idx_env = {"GIT_INDEX_FILE": str(tmp_index)}
             add_args = ["add", "-A", "--", "."]

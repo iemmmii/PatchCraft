@@ -45,6 +45,19 @@ def test_workspace_snapshot_manager_save_diff_and_restore_without_polluting_git_
     head_after = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(tmp_path), check=True, capture_output=True, text=True).stdout.strip()
     assert head_after == head_before
 
+    # Review #15 regression: verify WorkspaceSnapshotManager works inside an isolated GitWorktreeManager worktree (.git is a file)
+    from patchcraft.environments.worktree import GitWorktreeManager
+
+    wt_mgr = GitWorktreeManager(tmp_path, worktree_base_dir=tmp_path.parent / f"{tmp_path.name}_wts")
+    with wt_mgr.session("snap_wt_check", base_ref="HEAD") as wt:
+        assert (wt.worktree_path / ".git").is_file()
+        wt_snap = WorkspaceSnapshotManager(wt.worktree_path)
+        s0 = wt_snap.save("wt_clean")
+        (wt.worktree_path / "app.py").write_text("BROKEN = 1\n", encoding="utf-8")
+        wt_snap.restore("wt_clean")
+        assert "return x + 1" in (wt.worktree_path / "app.py").read_text(encoding="utf-8")
+        assert len(s0.tree_oid) == 40
+
 
 def test_patchcraft_agent_auto_snapshots_before_batch_and_restores_via_virtual_cmd(tmp_path: Path) -> None:
     _init_repo(tmp_path)
