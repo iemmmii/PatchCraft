@@ -1,3 +1,9 @@
+from patchcraft.codebase.dep_graph import (
+    AstDependencyGraphAnalyzer,
+    DependencyEdge,
+    DependencyGraphReport,
+    FileDependencyNode,
+)
 from patchcraft.codebase.diagnostics import (
     DiagnosticIssue,
     check_python_syntax,
@@ -26,11 +32,15 @@ from patchcraft.codebase.treesitter_extractor import extract_with_treesitter, is
 
 __all__ = [
     "AffectedTestSelector",
+    "AstDependencyGraphAnalyzer",
     "CodebaseSearchIndex",
+    "DependencyEdge",
+    "DependencyGraphReport",
     "DiagnosticIssue",
     "FailureDiagnosticsParser",
     "FailureDiagnosticsReport",
     "FailureFrame",
+    "FileDependencyNode",
     "FileOutline",
     "ReferenceHit",
     "RepoMapConfig",

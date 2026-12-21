@@ -147,6 +147,25 @@ def verify_patch(
         raise typer.Exit(code=1)
 
 
+@app.command(name="dep-graph")
+def dep_graph(
+    repo: str = typer.Argument(".", help="Repository root directory to analyze"),
+    fmt: str = typer.Option("markdown", "--format", "-f", help="Output format: markdown | mermaid | json"),
+    top: int = typer.Option(15, "--top", "-n", help="Maximum hotspots/nodes to display"),
+    include_tests: bool = typer.Option(False, "--include-tests", help="Include test files in dependency graph"),
+) -> None:
+    """Build a Tree-sitter AST dependency graph, detect circular cycles (Tarjan SCC), and rank hotspots."""
+    from patchcraft.codebase.dep_graph import AstDependencyGraphAnalyzer
+
+    report = AstDependencyGraphAnalyzer(repo).analyze(include_tests=include_tests)
+    if fmt == "json":
+        typer.echo(report.model_dump_json(indent=2))
+    elif fmt == "mermaid":
+        typer.echo(report.render_mermaid(max_nodes=top))
+    else:
+        typer.echo(report.render_markdown(top_n=top))
+
+
 @app.command(name="read-symbol")
 def read_symbol(
     query: str = typer.Argument(..., help="Symbol name, Class.method, or rel/path.java::symbol to slice via Tree-sitter AST"),
