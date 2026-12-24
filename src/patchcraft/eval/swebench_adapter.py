@@ -114,3 +114,27 @@ def export_swebench_predictions(
     ]
     out.write_text(json.dumps(formatted, indent=2), encoding="utf-8")
     return out
+
+
+def export_swebench_jsonl(
+    predictions: list[dict[str, str]],
+    output_path: Path | str,
+    *,
+    model_name_or_path: str = "patchcraft-v3-deepseek",
+) -> Path:
+    """Export predictions in official SWE-bench CLI JSONL format (`predictions.jsonl`)."""
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        json.dumps(
+            {
+                "instance_id": p["instance_id"],
+                "model_name_or_path": p.get("model_name_or_path") or model_name_or_path,
+                "model_patch": p.get("model_patch", ""),
+            },
+            ensure_ascii=False,
+        )
+        for p in predictions
+    ]
+    out.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    return out

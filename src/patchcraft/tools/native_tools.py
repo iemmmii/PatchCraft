@@ -1,0 +1,316 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from jsonschema import Draft202012Validator, ValidationError
+from pydantic import BaseModel, Field
+
+
+class NativeToolSpec(BaseModel):
+    name: str
+    description: str
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+    def to_openai_tool(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.parameters,
+            },
+        }
+
+
+_BUILTIN_TOOL_SPECS: tuple[NativeToolSpec, ...] = (
+    NativeToolSpec(
+        name="bash",
+        description="Execute a shell command inside the isolated repository workspace/container.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "minLength": 1, "description": "Shell command to run."},
+            },
+            "required": ["command"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="read_symbol",
+        description="Slice ONLY the exact Tree-sitter AST span of a Python/Java/TypeScript/Go class, method, or function.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Symbol name, Class.method, or rel/path.java::symbol.",
+                },
+                "max_matches": {"type": "integer", "minimum": 1, "maximum": 10},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="find_symbol",
+        description="Find Tree-sitter AST symbol definitions matching a query across the repository.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="find_references",
+        description="Find cross-file references to a symbol across the repository.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "symbol": {"type": "string", "minLength": 1},
+            },
+            "required": ["symbol"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="view_file",
+        description="View a bounded line range of a file inside the workspace with line numbers.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "minLength": 1},
+                "start_line": {"type": "integer", "minimum": 1},
+                "end_line": {"type": "integer", "minimum": 1},
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="edit_file",
+        description="Safely replace a unique exact snippet in a workspace file with backup rollback and syntax diagnostics.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "minLength": 1},
+                "old_str": {"type": "string", "minLength": 1},
+                "new_str": {"type": "string"},
+            },
+            "required": ["path", "old_str", "new_str"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="apply_batch_edits",
+        description="Atomically apply coordinated edits across multiple files with pre-batch Git snapshot and Tree-sitter syntax rollback.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "edits": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "minLength": 1},
+                            "old_str": {"type": "string", "minLength": 1},
+                            "new_str": {"type": "string"},
+                        },
+                        "required": ["path", "old_str", "new_str"],
+                        "additionalProperties": False,
+                    },
+                },
+                "fail_on_syntax_error": {"type": "boolean"},
+            },
+            "required": ["edits"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="select_affected_tests",
+        description="Use the Tree-sitter AST dependency graph to select minimal tests impacted by modified files.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "changed_files": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1},
+                },
+            },
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="workspace_snapshot",
+        description="Save, list, diff, or restore non-destructive pure-Git working-tree snapshots without modifying git history.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["save", "list", "diff", "restore"]},
+                "label": {"type": "string", "minLength": 1, "maxLength": 64},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="localize_error",
+        description="Parse a saved compiler/test failure log into workspace-filtered AST failure locations.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "log_path": {"type": "string", "minLength": 1},
+            },
+            "required": ["log_path"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="explore_subagent",
+        description="Delegate read-only repository investigation to an isolated exploration subagent.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="search_mcp_tools",
+        description="Search registered MCP tools via BM25 progressive disclosure and return full JSON schemas for top matches.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1},
+                "top_k": {"type": "integer", "minimum": 1, "maximum": 20},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="invoke_mcp_tool",
+        description="Invoke a discovered MCP server tool by qualified name with validated JSON arguments.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "tool_name": {"type": "string", "minLength": 1},
+                "arguments": {"type": "object"},
+            },
+            "required": ["tool_name", "arguments"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="submit_patch",
+        description="Run SubmissionGuard checks (anti-test-tampering, syntax, churn, security scan) and submit the final patch.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+)
+
+
+class NativeToolSchemaRegistry:
+    """OpenAI/DeepSeek/Anthropic-compatible strict JSON Schema registry and dispatcher bridge.
+
+    Validates structured function calls against Draft 2020-12 JSON Schema and translates them
+    into canonical PatchCraft actions so PolicyGuard, HITL, EventSink, and SubmissionGuard
+    enforce identical invariants across both shell-based and native function-calling models.
+    """
+
+    def __init__(self, specs: tuple[NativeToolSpec, ...] = _BUILTIN_TOOL_SPECS) -> None:
+        self._specs: dict[str, NativeToolSpec] = {s.name: s for s in specs}
+        self._validators: dict[str, Draft202012Validator] = {
+            s.name: Draft202012Validator(s.parameters) for s in specs
+        }
+
+    def list_specs(self) -> list[NativeToolSpec]:
+        return list(self._specs.values())
+
+    def has_tool(self, name: str) -> bool:
+        return name in self._specs
+
+    def to_openai_tools(self, *, names: list[str] | None = None) -> list[dict[str, Any]]:
+        selected = [self._specs[n] for n in names if n in self._specs] if names else self.list_specs()
+        return [s.to_openai_tool() for s in selected]
+
+    def validate_call(self, tool_name: str, arguments: dict[str, Any]) -> None:
+        validator = self._validators.get(tool_name)
+        if validator is None:
+            raise KeyError(f"Unknown native tool: '{tool_name}'")
+        try:
+            validator.validate(arguments)
+        except ValidationError as exc:
+            path = ".".join(str(p) for p in exc.absolute_path) or "<root>"
+            raise ValueError(f"Invalid arguments for '{tool_name}' at {path}: {exc.message}") from exc
+
+    def translate_to_action(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Validate and translate a native function call into a canonical PatchCraft action dict."""
+        self.validate_call(tool_name, arguments)
+        if tool_name == "bash":
+            return {"tool_name": "bash", "command": arguments["command"]}
+        if tool_name == "read_symbol":
+            return {"tool_name": "bash", "command": f"patchcraft-read-symbol {arguments['query']}"}
+        if tool_name == "find_symbol":
+            return {"tool_name": "bash", "command": f"patchcraft-find-symbol {arguments['query']}"}
+        if tool_name == "find_references":
+            return {"tool_name": "bash", "command": f"patchcraft-find-refs {arguments['symbol']}"}
+        if tool_name == "view_file":
+            start = arguments.get("start_line", 1)
+            end = arguments.get("end_line", start + 119)
+            return {"tool_name": "bash", "command": f"patchcraft-view {arguments['path']} {start} {end}"}
+        if tool_name == "edit_file":
+            payload = json.dumps(
+                {"path": arguments["path"], "old_str": arguments["old_str"], "new_str": arguments["new_str"]},
+                ensure_ascii=False,
+            )
+            return {"tool_name": "bash", "command": f"patchcraft-edit {payload}"}
+        if tool_name == "apply_batch_edits":
+            payload = json.dumps(
+                {
+                    "edits": arguments["edits"],
+                    "fail_on_syntax_error": arguments.get("fail_on_syntax_error", True),
+                },
+                ensure_ascii=False,
+            )
+            return {"tool_name": "bash", "command": f"patchcraft-apply-batch {payload}"}
+        if tool_name == "select_affected_tests":
+            files = arguments.get("changed_files") or []
+            suffix = (" " + " ".join(files)) if files else ""
+            return {"tool_name": "bash", "command": f"patchcraft-select-tests{suffix}"}
+        if tool_name == "workspace_snapshot":
+            act = arguments["action"]
+            lbl = arguments.get("label", "").strip()
+            if act in ("save", "diff", "restore") and not lbl:
+                raise ValueError(f"workspace_snapshot action='{act}' requires a non-empty 'label'")
+            cmd = f"patchcraft-snapshot {act}" + (f" {lbl}" if lbl else "")
+            return {"tool_name": "bash", "command": cmd}
+        if tool_name == "localize_error":
+            return {"tool_name": "bash", "command": f"patchcraft-localize-error {arguments['log_path']}"}
+        if tool_name == "explore_subagent":
+            return {"tool_name": "explore_subagent", "query": arguments["query"], "command": ""}
+        if tool_name == "search_mcp_tools":
+            return {
+                "tool_name": "search_mcp_tools",
+                "query": arguments["query"],
+                "top_k": arguments.get("top_k", 5),
+                "command": "",
+            }
+        if tool_name == "invoke_mcp_tool":
+            args_json = json.dumps(arguments["arguments"], ensure_ascii=False)
+            return {"tool_name": "bash", "command": f"patchcraft-mcp-call {arguments['tool_name']} {args_json}"}
+        if tool_name == "submit_patch":
+            return {"tool_name": "bash", "command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"}
+        raise KeyError(f"Unhandled native tool: '{tool_name}'")

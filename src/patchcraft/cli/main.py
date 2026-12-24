@@ -147,6 +147,71 @@ def verify_patch(
         raise typer.Exit(code=1)
 
 
+@app.command(name="tools-schema")
+def tools_schema(
+    fmt: str = typer.Option("openai", "--format", "-f", help="Output format: openai | raw"),
+) -> None:
+    """Export PatchCraft's strict Draft 2020-12 native function-calling tool schemas."""
+    import json
+
+    from patchcraft.tools.native_tools import NativeToolSchemaRegistry
+
+    reg = NativeToolSchemaRegistry()
+    if fmt == "raw":
+        payload = [s.model_dump(mode="json") for s in reg.list_specs()]
+    else:
+        payload = reg.to_openai_tools()
+    typer.echo(json.dumps(payload, indent=2))
+
+
+@app.command(name="export-swebench")
+def export_swebench(
+    input_path: str = typer.Argument(..., help="Path to a PatchCraft results.json file or directory of eval runs"),
+    output_path: str = typer.Option("predictions.jsonl", "--out", "-o", help="Target SWE-bench predictions (.jsonl or .json)"),
+    model_name: str = typer.Option("patchcraft-v3-deepseek", "--model", "-m", help="model_name_or_path recorded in predictions"),
+) -> None:
+    """Convert PatchCraft benchmark results into official SWE-bench predictions.jsonl / preds.json format."""
+    import json
+    from pathlib import Path
+
+    from patchcraft.eval.swebench_adapter import export_swebench_jsonl, export_swebench_predictions
+
+    src = Path(input_path)
+    result_files = sorted(src.rglob("results.json")) if src.is_dir() else [src]
+    predictions: list[dict[str, str]] = []
+
+    for rf in result_files:
+        data = json.loads(rf.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and "model_patch" in data:
+            iid = str(data.get("instance_id") or data.get("task_id") or rf.parent.name)
+            predictions.append({"instance_id": iid, "model_patch": str(data.get("model_patch") or "")})
+        elif isinstance(data, dict) and isinstance(data.get("runs"), list):
+            for run in data["runs"]:
+                if isinstance(run, dict) and run.get("instance_id"):
+                    predictions.append(
+                        {
+                            "instance_id": str(run["instance_id"]),
+                            "model_patch": str(run.get("model_patch") or ""),
+                        }
+                    )
+        elif isinstance(data, list):
+            for row in data:
+                if isinstance(row, dict) and row.get("instance_id"):
+                    predictions.append(
+                        {
+                            "instance_id": str(row["instance_id"]),
+                            "model_patch": str(row.get("model_patch") or ""),
+                        }
+                    )
+
+    out = Path(output_path)
+    if out.suffix.lower() == ".json":
+        export_swebench_predictions(predictions, out, model_name_or_path=model_name)
+    else:
+        export_swebench_jsonl(predictions, out, model_name_or_path=model_name)
+    typer.echo(f"Exported {len(predictions)} SWE-bench prediction(s) -> {out}")
+
+
 @app.command(name="dep-graph")
 def dep_graph(
     repo: str = typer.Argument(".", help="Repository root directory to analyze"),

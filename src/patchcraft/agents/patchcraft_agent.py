@@ -47,6 +47,7 @@ from patchcraft.subagent.explorer import (
     parse_explore_command,
 )
 from patchcraft.tools.editor import StructuredFileEditor
+from patchcraft.tools.native_tools import NativeToolSchemaRegistry
 from patchcraft.tools.snapshot import WorkspaceSnapshotManager
 
 
@@ -138,6 +139,7 @@ class PatchCraftAgent(DefaultAgent):
         self.snapshot_manager: WorkspaceSnapshotManager | None = (
             WorkspaceSnapshotManager(self.workspace_root) if self.workspace_root else None
         )
+        self.native_tools = NativeToolSchemaRegistry()
         self._batch_snapshot_seq: int = 0
         self.codebase_search: CodebaseSearchIndex | None = (
             CodebaseSearchIndex(editor_root) if editor_root else None
@@ -491,6 +493,10 @@ class PatchCraftAgent(DefaultAgent):
         )
         return message
 
+    def get_openai_tool_schemas(self, *, names: list[str] | None = None) -> list[dict[str, Any]]:
+        """Return OpenAI/DeepSeek-compatible strict JSON Schema function-calling definitions."""
+        return self.native_tools.to_openai_tools(names=names)
+
     def execute_actions(self, message: dict) -> list[dict]:
         actions = message.get("extra", {}).get("actions", [])
         outputs: list[dict[str, Any]] = []
@@ -498,6 +504,28 @@ class PatchCraftAgent(DefaultAgent):
         for action in actions:
             tool_name = str(action.get("tool_name", "bash"))
             command = str(action.get("command", ""))
+
+            # Native JSON Function Calling bridge: validate against Draft 2020-12 JSON Schema
+            # and translate into canonical PatchCraft actions so PolicyGuard/HITL/EventSink stay uniform.
+            if tool_name != "bash" and self.native_tools.has_tool(tool_name):
+                try:
+                    raw_args_val = action.get("arguments")
+                    if isinstance(raw_args_val, str):
+                        parsed_args = json.loads(raw_args_val)
+                    elif isinstance(raw_args_val, dict):
+                        parsed_args = raw_args_val
+                    else:
+                        parsed_args = {k: v for k, v in action.items() if k not in ("tool_name", "command") and v is not None}
+                    if not isinstance(parsed_args, dict):
+                        raise ValueError("Tool arguments must be a JSON object.")
+                    translated = self.native_tools.translate_to_action(tool_name, parsed_args)
+                    action = translated
+                    tool_name = str(translated.get("tool_name", "bash"))
+                    command = str(translated.get("command", ""))
+                except Exception as exc:
+                    self.emit_event(EventType.TOOL_RESULT, {"tool_name": tool_name, "returncode": 2, "error": str(exc)})
+                    outputs.append({"output": f"[TOOL VALIDATION ERROR] {exc}", "returncode": 2, "exception_info": str(exc)})
+                    continue
 
             # Stage 1 M4: Intercept isolated read-only subagent exploration
             explore_query = (
