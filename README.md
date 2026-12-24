@@ -32,7 +32,7 @@ PatchCraft/
 │   └── patchcraft/                 # PatchCraft engineering engine
 │       ├── agents/                 # PatchCraftAgent (cloud hooks + ablation switches) & parallel BestOfNSolver
 │       ├── checkpoint/             # Atomic CheckpointStore
-│       ├── cli/                    # `patchcraft` Typer CLI (repomap, dep-graph, read-symbol, select-tests, parse-errors, scan-patch, pr-summary, inspect, doctor, verify-patch, worker, mcp-server)
+│       ├── cli/                    # `patchcraft` Typer CLI (repomap, dep-graph, read-symbol, select-tests, parse-errors, scan-patch, pr-summary, tools-schema, export-swebench, inspect, doctor, verify-patch, worker, mcp-server)
 │       ├── codebase/               # Tree-sitter Python/Java/TS + Go PageRank RepoMap, AstDependencyGraphAnalyzer (Tarjan SCC), symbol search, SymbolContextReader, FailureDiagnosticsParser, AST AffectedTestSelector & diagnostics
 │       ├── config/                 # DeepSeek YAML configuration
 │       ├── context/                # OutputExternalizer & HierarchicalContextManager
@@ -45,10 +45,10 @@ PatchCraft/
 │       ├── policy/                 # Hardened CommandPolicyGuard (obfuscation & secret-exfil defense) & ApprovalRequired
 │       ├── sinks/                  # EventSink, JsonlEventSink & RedisStreamEventSink
 │       ├── subagent/               # Read-only ExplorationSubagentRunner
-│       ├── tools/                  # StructuredFileEditor (unique match + atomic batch + rollback) & pure-Git WorkspaceSnapshotManager (`patchcraft-snapshot`)
+│       ├── tools/                  # StructuredFileEditor (unique match + atomic batch + rollback), NativeToolSchemaRegistry (Draft 2020-12 OpenAI tools) & pure-Git WorkspaceSnapshotManager (`patchcraft-snapshot`)
 │       └── worker/                 # Stateless PatchCraftRedisWorker
 ├── Dockerfile                      # Production Python 3.12-slim distributed worker image
-└── tests/patchcraft/               # 75 deterministic unit, AST DepGraph & Tarjan SCC, WorkspaceSnapshotManager, SymbolContextReader, FailureDiagnosticsParser, Diff Security Scanner, Tree-sitter AST/Diagnostics/SymbolSearch/AffectedTestSelector, Atomic Batch Editor, PR Summary & TypeScript, Cooperative Cancel & Doctor CLI, Java 17 Holdout Harness, Trajectory Inspector, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
+└── tests/patchcraft/               # 78 deterministic unit, Native Tool Schemas & SWE-bench Export, AST DepGraph & Tarjan SCC, WorkspaceSnapshotManager, SymbolContextReader, FailureDiagnosticsParser, Diff Security Scanner, Tree-sitter AST/Diagnostics/SymbolSearch/AffectedTestSelector, Atomic Batch Editor, PR Summary & TypeScript, Cooperative Cancel & Doctor CLI, Java 17 Holdout Harness, Trajectory Inspector, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
 ```
 
 ---
@@ -122,6 +122,7 @@ Reproduce anytime via:
 | **Cross-Task Episodic Memory Transfer** (`deepseek_memory_transfer/`) | `deepseek-chat` + BM25 `EpisodicMemoryStore` + `TrajectoryAnalyzer` (Cold Start -> Warm Recall) | `4.5s` / `4.6s` | **PASS** (Ep 1 & Ep 2 Holdout Verified, 0 test edits) | Ep 2 recalled `262` chars static `<episodic_memory>`, lifted KV-Cache hit `64.9% -> 68.5%` with **`0` Cache Breaks** |
 | **Atomic Multi-File Batch Edit + AST Test Selector** (`deepseek_batch_selector/`) | `deepseek-chat` + `patchcraft-apply-batch` + `patchcraft-select-tests` + `TrajectoryAnalyzer` | `4.805s` | **PASS** (2-file atomic commit, 0 test edits) | `Submitted` in `5` steps, `84.8%` KV-Cache hit (`0` Cache Breaks), `8`-line surgical diff, skipped unrelated tests via AST graph |
 | **Noisy-Log Failure Localization + Diff Security** (`deepseek_failure_localization/`) | `deepseek-chat` + `OutputExternalizer` + `FailureDiagnosticsParser` (AST binding) + `PatchSecurityScanner` | `9.299s` | **PASS** (0 test edits, `CLEAN` security scan) | `Submitted` in `5` steps, **`91.4%` KV-Cache hit (`0` Cache Breaks)**, auto-injected AST `[STRUCTURED FAILURE LOCATIONS]` even under `\| tail -40` masked exit code |
+| **Native OpenAI Function Calling** (`deepseek_native_tools/`) | `deepseek-chat` + `NativeToolSchemaRegistry` (Draft 2020-12 `tools=[...]` -> `read_symbol` / `edit_file` / `select_affected_tests`) | `9.460s` | **PASS** (0 test edits, 6-line minimal diff) | **`89.5%` KV-Cache hit**, zero shell-command syntax prompting — dispatched strictly via validated native JSON `tool_calls` |
 
 ---
 

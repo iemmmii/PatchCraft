@@ -262,7 +262,10 @@ class NativeToolSchemaRegistry:
         if tool_name == "bash":
             return {"tool_name": "bash", "command": arguments["command"]}
         if tool_name == "read_symbol":
-            return {"tool_name": "bash", "command": f"patchcraft-read-symbol {arguments['query']}"}
+            out: dict[str, Any] = {"tool_name": "bash", "command": f"patchcraft-read-symbol {arguments['query']}"}
+            if "max_matches" in arguments:
+                out["max_matches"] = int(arguments["max_matches"])
+            return out
         if tool_name == "find_symbol":
             return {"tool_name": "bash", "command": f"patchcraft-find-symbol {arguments['query']}"}
         if tool_name == "find_references":

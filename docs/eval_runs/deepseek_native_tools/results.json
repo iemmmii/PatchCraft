@@ -1,0 +1,40 @@
+{
+  "timestamp": "2026-12-24T08:34:55.248674+00:00",
+  "model": "deepseek/deepseek-chat",
+  "mode": "openai_native_function_calling",
+  "submitted": false,
+  "wall_time_sec": 9.46,
+  "tools_invoked": [
+    "read_symbol",
+    "read_symbol",
+    "edit_file",
+    "select_affected_tests",
+    "bash",
+    "bash",
+    "bash",
+    "bash",
+    "bash",
+    "read_symbol",
+    "bash",
+    "bash"
+  ],
+  "prompt_tokens": 22879,
+  "cached_tokens": 20476,
+  "cache_hit_pct": 89.5,
+  "completion_tokens": 1070,
+  "verification": {
+    "resolved": true,
+    "patch_applies_cleanly": true,
+    "touched_files": [
+      "ratelimit/window.py"
+    ],
+    "disallowed_test_edits": [],
+    "diff_added_lines": 3,
+    "diff_deleted_lines": 3,
+    "total_churn": 6,
+    "test_returncode": 0,
+    "test_output": ".                                                                        [100%]\n1 passed in 0.02s\n",
+    "error": ""
+  },
+  "model_patch": "diff --git a/ratelimit/window.py b/ratelimit/window.py\nindex 582804a..4f91a2c 100644\n--- a/ratelimit/window.py\n+++ b/ratelimit/window.py\n@@ -63,10 +63,10 @@ class SlidingWindowCounter:\n         self._hits: list[float] = []\n \n     def allow(self, now_sec: float) -> bool:\n-        # BUG: prunes with `>` instead of `>=` and checks `len <= limit` allowing limit+1 requests!\n         cutoff = now_sec - self.window_sec\n-        self._hits = [t for t in self._hits if t >= cutoff]\n-        if len(self._hits) <= self.limit:\n+        # Hits at or before the cutoff are expired (t <= now_sec - window_sec).\n+        self._hits = [t for t in self._hits if t > cutoff]\n+        if len(self._hits) < self.limit:\n             self._hits.append(now_sec)\n             return True\n         return False\n"
+}

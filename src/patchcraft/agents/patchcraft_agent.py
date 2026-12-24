@@ -641,8 +641,9 @@ class PatchCraftAgent(DefaultAgent):
                 from patchcraft.codebase.symbol_reader import SymbolContextReader
 
                 q = vcmd.removeprefix("patchcraft-read-symbol ").strip().strip("'\"")
+                max_m = max(1, min(10, int(action.get("max_matches", 3))))
                 try:
-                    slices = SymbolContextReader(self.workspace_root).read_symbol(q, max_matches=3)
+                    slices = SymbolContextReader(self.workspace_root).read_symbol(q, max_matches=max_m)
                     self.emit_event(EventType.TOOL_CALL, {"tool_name": "read_symbol", "query": q, "hits": len(slices)})
                     outputs.append({"output": SymbolContextReader.format_slices(slices, q), "returncode": 0 if slices else 1, "exception_info": ""})
                 except ValueError as exc:
