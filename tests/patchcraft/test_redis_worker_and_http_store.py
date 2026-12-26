@@ -208,12 +208,36 @@ def test_local_workspace_environment_executes_and_submits(tmp_path: Path) -> Non
     assert res["returncode"] == 0
     assert "hello_patchcraft" in res["output"]
 
+    # 1. Single-line submission
     try:
         env.execute({"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"})
         raised = False
     except Submitted:
         raised = True
     assert raised is True
+
+    # 2. Multiline submission prose must work identically under Linux/Git Bash without executing line 2 as a binary
+    try:
+        env.execute({"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\nFixed race condition in OrderService"})
+        raised_multi = False
+        sub_text = ""
+    except Submitted as exc:
+        raised_multi = True
+        sub_text = str(exc.messages[-1]["extra"]["submission"])
+    assert raised_multi is True
+    assert "Fixed race condition in OrderService" in sub_text
+
+    # 3. Standard shell-chained echo submission also works
+    try:
+        env.execute({"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && echo Done"})
+        raised_chain = False
+    except Submitted:
+        raised_chain = True
+    assert raised_chain is True
+
+    # 4. Non-matching marker does not spuriously submit
+    non_sub = env.execute({"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT_EXTRA"})
+    assert non_sub["returncode"] == 0
 
 
 def test_redis_stream_event_sink_emits_expected_fields() -> None:

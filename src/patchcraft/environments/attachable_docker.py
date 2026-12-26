@@ -5,6 +5,8 @@ import subprocess
 from typing import Any
 
 from minisweagent.environments.docker import DockerEnvironment, DockerEnvironmentConfig
+from minisweagent.exceptions import Submitted
+from patchcraft.environments.local_workspace import try_pure_submission_output
 
 
 class AttachableDockerConfig(DockerEnvironmentConfig):
@@ -48,6 +50,21 @@ class AttachableDockerEnvironment(DockerEnvironment):
             if not self.config.image:
                 raise ValueError("Either 'container_id' or 'image' must be provided.")
             self._start_container()
+
+    def execute(self, action: dict, cwd: str = "", *, timeout: int | None = None) -> dict[str, Any]:
+        command = str(action.get("command", ""))
+        pure_submit = try_pure_submission_output(command)
+        if pure_submit is not None:
+            lines = pure_submit["output"].lstrip().splitlines(keepends=True)
+            submission = "".join(lines[1:])
+            raise Submitted(
+                {
+                    "role": "exit",
+                    "content": submission,
+                    "extra": {"exit_status": "Submitted", "submission": submission},
+                }
+            )
+        return super().execute(action, cwd=cwd, timeout=timeout)
 
     def is_running(self) -> bool:
         """Check whether the attached or created container is currently running."""

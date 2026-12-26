@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import platform
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,6 +12,28 @@ from typing import Any
 from pydantic import BaseModel
 
 from minisweagent.exceptions import Submitted
+
+_PURE_SUBMIT_FIRST_LINE_RE = re.compile(r"^echo\s+['\"]?COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT['\"]?$")
+
+
+def try_pure_submission_output(command: str) -> dict[str, Any] | None:
+    """Safely materialize pure `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT[\\n<summary>]` commands.
+
+    Under POSIX/Git Bash, a multiline LLM submission such as:
+        echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
+        Fixed race condition in OrderService
+    would otherwise attempt to execute line 2 (`Fixed`) as a shell binary (exit 127), silently
+    preventing submission. By intercepting ONLY commands whose first line is a strict standalone
+    submission echo (zero shell chaining operators `;`, `&&`, `||`, `|`, `>`, `` ` ``, `$(`), we
+    preserve identical cross-OS behavior on Linux Bash, macOS, and Windows while ensuring trailing
+    summary lines are treated strictly as inert text rather than executable shell commands.
+    """
+    lines = command.strip().splitlines()
+    if not lines or not _PURE_SUBMIT_FIRST_LINE_RE.match(lines[0].strip()):
+        return None
+    trailing = "\n".join(lines[1:])
+    body = f"COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n{trailing}" if trailing else "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n"
+    return {"output": body, "returncode": 0, "exception_info": ""}
 
 
 def _resolve_bash_executable() -> str | None:
@@ -85,6 +108,11 @@ class LocalWorkspaceEnvironment:
         command = str(action.get("command", ""))
         work_dir = cwd or self.config.cwd
         run_env = {**os.environ, **self.config.env}
+
+        pure_submit = try_pure_submission_output(command)
+        if pure_submit is not None:
+            self._check_finished(pure_submit)
+            return pure_submit
 
         try:
             if self._bash_exe:
