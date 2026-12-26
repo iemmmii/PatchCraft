@@ -122,6 +122,20 @@ _BUILTIN_TOOL_SPECS: tuple[NativeToolSpec, ...] = (
         },
     ),
     NativeToolSpec(
+        name="create_file",
+        description="Safely create a new file inside the workspace with overwrite protection, backup rollback, and immediate syntax diagnostics.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "minLength": 1},
+                "content": {"type": "string"},
+                "overwrite": {"type": "boolean"},
+            },
+            "required": ["path", "content"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
         name="apply_batch_edits",
         description="Atomically apply coordinated edits across multiple files with pre-batch Git snapshot and Tree-sitter syntax rollback.",
         parameters={
@@ -306,6 +320,16 @@ class NativeToolSchemaRegistry:
                 ensure_ascii=False,
             )
             return {"tool_name": "bash", "command": f"patchcraft-edit {payload}"}
+        if tool_name == "create_file":
+            payload = json.dumps(
+                {
+                    "path": arguments["path"],
+                    "content": arguments["content"],
+                    "overwrite": bool(arguments.get("overwrite", False)),
+                },
+                ensure_ascii=False,
+            )
+            return {"tool_name": "bash", "command": f"patchcraft-create-file {payload}"}
         if tool_name == "apply_batch_edits":
             payload = json.dumps(
                 {

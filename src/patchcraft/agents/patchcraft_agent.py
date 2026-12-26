@@ -379,6 +379,14 @@ class PatchCraftAgent(DefaultAgent):
                     payload = self._parse_json_cli_arg(arg)
                 res = self.file_editor.str_replace(payload["path"], payload["old_str"], payload["new_str"])
                 return {"output": res.message, "returncode": 0 if res.ok else 1, "exception_info": ""}
+            if stripped_cmd.startswith("patchcraft-create-file "):
+                payload = self._parse_json_cli_arg(stripped_cmd.removeprefix("patchcraft-create-file "))
+                res = self.file_editor.create_file(
+                    payload["path"],
+                    payload.get("content", ""),
+                    overwrite=bool(payload.get("overwrite", False)),
+                )
+                return {"output": res.message, "returncode": 0 if res.ok else 1, "exception_info": ""}
             if stripped_cmd.startswith("patchcraft-apply-batch "):
                 parsed = self._parse_json_cli_arg(stripped_cmd.removeprefix("patchcraft-apply-batch "))
                 edits = parsed.get("edits", []) if isinstance(parsed, dict) else parsed
@@ -744,7 +752,15 @@ class PatchCraftAgent(DefaultAgent):
             # Stage 1 M4: Intercept StructuredFileEditor virtual commands (patchcraft-view / edit / apply-batch / diff / rollback)
             if self.file_editor is not None and (
                 vcmd == "patchcraft-diff"
-                or vcmd.startswith(("patchcraft-view ", "patchcraft-edit ", "patchcraft-apply-batch ", "patchcraft-rollback "))
+                or vcmd.startswith(
+                    (
+                        "patchcraft-view ",
+                        "patchcraft-edit ",
+                        "patchcraft-create-file ",
+                        "patchcraft-apply-batch ",
+                        "patchcraft-rollback ",
+                    )
+                )
             ):
                 ed_eval = self.policy_guard.evaluate(command)
                 if ed_eval.verdict == PolicyVerdict.DENY:

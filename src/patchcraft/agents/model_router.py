@@ -76,6 +76,10 @@ class CostAwareModelRouter:
         self._accumulated_cost_usd: float = 0.0
 
     @property
+    def context_window(self) -> int:
+        return int(getattr(self.primary_model, "context_window", 64_000))
+
+    @property
     def n_calls(self) -> int:
         return len(self.decisions) + self._side_fast_calls
 

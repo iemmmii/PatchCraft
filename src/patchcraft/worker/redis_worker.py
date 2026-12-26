@@ -49,6 +49,7 @@ class PatchCraftRedisWorker:
         internal_token: str | None = None,
         local_archive_dir: Path | str | None = None,
         model_factory: Callable[[TaskCommand], Any] | None = None,
+        fast_model_factory: Callable[[TaskCommand], Any] | None = None,
         env_factory: Callable[[TaskCommand], Any] | None = None,
     ) -> None:
         self._redis = redis_client
@@ -64,6 +65,9 @@ class PatchCraftRedisWorker:
             else LocalFileCheckpointStore(Path("runs/worker_checkpoints"))
         )
         self._model_factory = model_factory or self._default_model_factory
+        self._fast_model_factory = fast_model_factory or (
+            self._default_fast_model_factory if model_factory is None else None
+        )
         self._env_factory = env_factory or self._default_env_factory
 
     def ensure_consumer_group(self) -> None:
@@ -97,6 +101,31 @@ class PatchCraftRedisWorker:
             model_kwargs=model_kwargs,
         )
 
+    def _default_fast_model_factory(self, cmd: TaskCommand) -> Any | None:
+        llm = cmd.llm_config
+        if llm is None or not llm.fast_model:
+            return None
+        from minisweagent.models.litellm_model import LitellmModel
+
+        model_kwargs: dict[str, Any] = {
+            "temperature": 0.0,
+            "extra_headers": {
+                "X-Task-Id": cmd.task_id,
+                "X-Tenant-Id": cmd.tenant_id,
+                "X-Agent-Role": "subagent",
+            },
+        }
+        if llm.base_url:
+            model_kwargs["api_base"] = llm.base_url
+        if llm.api_key:
+            model_kwargs["api_key"] = llm.api_key
+        return LitellmModel(
+            model_name=llm.fast_model,
+            context_window=64_000,
+            cost_tracking="ignore_errors",
+            model_kwargs=model_kwargs,
+        )
+
     def _default_env_factory(self, cmd: TaskCommand) -> Any:
         return AttachableDockerEnvironment(
             container_id=cmd.container_id,
@@ -119,6 +148,7 @@ class PatchCraftRedisWorker:
             return {"exit_status": "Cancelled", "task_id": cmd.task_id}
 
         model = self._model_factory(cmd)
+        fast_model = self._fast_model_factory(cmd) if self._fast_model_factory is not None else None
         env = self._env_factory(cmd)
         cancel_probe = (
             (lambda tid=cmd.task_id: self._checkpoint_store.send_heartbeat(tid))
@@ -127,11 +157,13 @@ class PatchCraftRedisWorker:
         )
         agent = PatchCraftAgent(
             model=model,
+            fast_model=fast_model,
             env=env,
             event_sink=sink,
             checkpoint_store=self._checkpoint_store,
             cancellation_checker=cancel_probe,
             task_id=cmd.task_id,
+            trace_id=getattr(cmd, "trace_id", None),
             step_limit=cmd.limits.max_steps,
             cost_limit=cmd.limits.max_cost_usd,
             policy=cmd.policy,

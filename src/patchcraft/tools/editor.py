@@ -114,7 +114,7 @@ class StructuredFileEditor:
     def __init__(self, workspace_root: Path | str, *, backup_dirname: str = ".patchcraft_backups") -> None:
         self.workspace_root = Path(workspace_root).resolve()
         self.backup_dir = self.workspace_root / backup_dirname
-        self._backup_index: dict[str, tuple[Path, Path]] = {}
+        self._backup_index: dict[str, tuple[Path, Path | None]] = {}
 
     def _resolve_safe(self, rel_or_abs: str | Path) -> Path:
         raw = Path(rel_or_abs)
@@ -193,18 +193,68 @@ class StructuredFileEditor:
             diagnostics=diagnostics,
         )
 
+    def create_file(self, file_path: str | Path, content: str, *, overwrite: bool = False) -> EditResult:
+        """Safely create a new file inside workspace with overwrite protection, rollback support, and AST diagnostics."""
+        target = self._resolve_safe(file_path)
+        existed = target.exists()
+        if existed and not overwrite:
+            return EditResult(
+                ok=False,
+                file_path=str(file_path),
+                message=f"File already exists: {file_path}. Use str_replace/apply_batch or pass overwrite=true.",
+            )
+        if existed and target.is_dir():
+            return EditResult(ok=False, file_path=str(file_path), message=f"Target path is a directory: {file_path}")
+
+        backup_id = f"bak_{uuid.uuid4().hex[:10]}"
+        if existed:
+            self.backup_dir.mkdir(parents=True, exist_ok=True)
+            backup_path: Path | None = self.backup_dir / f"{backup_id}_{target.name}"
+            shutil.copy2(target, backup_path)
+        else:
+            backup_path = None
+        self._backup_index[backup_id] = (target, backup_path)
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+        diagnostics = self._run_diagnostics(target)
+        diag_text = format_diagnostics(diagnostics)
+        rel = str(target.relative_to(self.workspace_root)).replace("\\", "/")
+        verb = "Overwrote" if existed else "Created"
+        msg = f"{verb} {rel} ({len(content.splitlines())} lines, backup_id={backup_id})."
+        if diag_text:
+            msg = f"{msg}\n{diag_text}"
+        return EditResult(
+            ok=True,
+            file_path=rel,
+            message=msg,
+            backup_id=backup_id,
+            diagnostics=diagnostics,
+        )
+
     def rollback(self, backup_id: str) -> EditResult:
         entry = self._backup_index.get(backup_id)
         if entry is None:
             return EditResult(ok=False, file_path="", message=f"Unknown backup_id: {backup_id}")
         target, backup_path = entry
+        rel = str(target.relative_to(self.workspace_root)).replace("\\", "/")
+        if backup_path is None:
+            if target.is_file():
+                target.unlink()
+            return EditResult(
+                ok=True,
+                file_path=rel,
+                message=f"Rolled back created file {rel} (removed file for backup {backup_id}).",
+                backup_id=backup_id,
+            )
         if not backup_path.is_file():
             return EditResult(ok=False, file_path=str(target), message=f"Backup file missing: {backup_path}")
         shutil.copy2(backup_path, target)
         return EditResult(
             ok=True,
-            file_path=str(target.relative_to(self.workspace_root)),
-            message=f"Rolled back {target.relative_to(self.workspace_root)} to backup {backup_id}.",
+            file_path=rel,
+            message=f"Rolled back {rel} to backup {backup_id}.",
             backup_id=backup_id,
         )
 
