@@ -30,11 +30,12 @@ jobs:
       - name: Syntax & bytecode check
         run: python -m compileall -q src/patchcraft tests/patchcraft
 
-      - name: Verify PatchCraft CLI entrypoints
+      - name: Verify PatchCraft CLI entrypoints & archived eval quality gate
         run: |
           patchcraft version
           patchcraft doctor
           patchcraft tools-schema --format openai > /dev/null
+          patchcraft eval-report docs/eval_runs --enforce-gate
 
       - name: Run PatchCraft unit, lifecycle, Tree-sitter, MCP JSON-RPC, and contract schema tests
         env:

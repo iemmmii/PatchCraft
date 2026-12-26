@@ -7,8 +7,11 @@ from patchcraft.agents import (
     BestOfNSolver,
     CandidateOutcome,
     CandidateStrategy,
+    CostAwareModelRouter,
+    ModelRouterConfig,
     PatchCraftAgent,
     PatchCraftAgentConfig,
+    RoutingDecision,
 )
 from patchcraft.checkpoint import CheckpointStore, HttpCheckpointStore, LocalFileCheckpointStore
 from patchcraft.codebase import (
@@ -65,6 +68,10 @@ from patchcraft.eval import (
     DEFAULT_ABLATION_PROFILES,
     AblationEvalRunner,
     AblationProfile,
+    BenchmarkEntry,
+    EvalGateThresholds,
+    EvalLeaderboardAggregator,
+    EvalLeaderboardReport,
     EvalTask,
     HoldoutPatchVerifier,
     PatchVerificationResult,

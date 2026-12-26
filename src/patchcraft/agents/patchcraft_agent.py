@@ -13,6 +13,7 @@ from minisweagent.agents.default import AgentConfig, DefaultAgent
 from minisweagent.environments.docker import DockerEnvironment
 from minisweagent.exceptions import FormatError, InterruptAgentFlow, Submitted
 
+from patchcraft.agents.model_router import CostAwareModelRouter, ModelRouterConfig
 from patchcraft.checkpoint.store import CheckpointStore
 from patchcraft.codebase.repo_map import RepoMapConfig, RepoMapGenerator
 from patchcraft.codebase.search import CodebaseSearchIndex
@@ -80,6 +81,7 @@ class PatchCraftAgentConfig(AgentConfig):
     enable_episodic_memory: bool = False
     memory_top_k: int = 3
     memory_repo_name: str = ""
+    model_router: ModelRouterConfig = Field(default_factory=ModelRouterConfig)
 
 
 class PatchCraftAgent(DefaultAgent):
@@ -107,14 +109,28 @@ class PatchCraftAgent(DefaultAgent):
         policy_guard: CommandPolicyGuard | None = None,
         sandbox_writer: Callable[[str, str], None] | None = None,
         subagent_model: Model | None = None,
+        fast_model: Model | None = None,
         tool_registry: ToolSearchRegistry | None = None,
         memory_store: EpisodicMemoryStore | None = None,
         cancellation_checker: Callable[[], bool] | None = None,
         config_class: type = PatchCraftAgentConfig,
         **kwargs: Any,
     ) -> None:
-        super().__init__(model=model, env=env, config_class=config_class, **kwargs)
+        raw_router_cfg = kwargs.get("model_router")
+        if isinstance(raw_router_cfg, ModelRouterConfig):
+            router_cfg = raw_router_cfg
+        elif isinstance(raw_router_cfg, dict):
+            router_cfg = ModelRouterConfig(**raw_router_cfg)
+        else:
+            router_cfg = ModelRouterConfig()
+        self.model_router: CostAwareModelRouter | None = (
+            CostAwareModelRouter(model, fast_model, config=router_cfg) if fast_model is not None else None
+        )
+        effective_model: Model = self.model_router if self.model_router is not None else model
+        super().__init__(model=effective_model, env=env, config_class=config_class, **kwargs)
         self.config: PatchCraftAgentConfig
+        if fast_model is not None and hasattr(self.context, "compressor_model") and getattr(self.context, "compressor_model", None) is None:
+            self.context.compressor_model = fast_model
         self.task_id: str = self.config.task_id or f"task_{uuid.uuid4().hex[:12]}"
         self.event_sink: EventSink = event_sink or NullEventSink()
         self.checkpoint_store: CheckpointStore | None = checkpoint_store
@@ -154,7 +170,7 @@ class PatchCraftAgent(DefaultAgent):
         )
         self._submission_rejections: int = 0
         self.subagent_runner = ExplorationSubagentRunner(
-            model=subagent_model or model,
+            model=subagent_model or fast_model or model,
             env=env,
             config=self.config.subagent,
         )

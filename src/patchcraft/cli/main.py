@@ -212,6 +212,30 @@ def export_swebench(
     typer.echo(f"Exported {len(predictions)} SWE-bench prediction(s) -> {out}")
 
 
+@app.command(name="eval-report")
+def eval_report(
+    eval_dir: str = typer.Argument("docs/eval_runs", help="Directory containing archived PatchCraft benchmark runs"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON report instead of Markdown leaderboard"),
+    min_resolve_rate: float = typer.Option(80.0, "--min-resolve-rate", help="CI gate minimum resolve rate (%)"),
+    min_cache_hit: float = typer.Option(60.0, "--min-cache-hit", help="CI gate minimum avg KV-Cache hit (%)"),
+    enforce_gate: bool = typer.Option(False, "--enforce-gate", help="Exit 1 when CI quality gate fails"),
+) -> None:
+    """Aggregate archived benchmark runs into a unified Markdown/JSON leaderboard and enforce CI quality gates."""
+    from patchcraft.eval.leaderboard import EvalGateThresholds, EvalLeaderboardAggregator
+
+    thresholds = EvalGateThresholds(
+        min_resolve_rate_pct=min_resolve_rate,
+        min_avg_cache_hit_pct=min_cache_hit,
+    )
+    report = EvalLeaderboardAggregator(thresholds).aggregate(eval_dir)
+    if as_json:
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        typer.echo(report.render_markdown())
+    if enforce_gate and not report.gate_passed:
+        raise typer.Exit(code=1)
+
+
 @app.command(name="dep-graph")
 def dep_graph(
     repo: str = typer.Argument(".", help="Repository root directory to analyze"),

@@ -18,7 +18,7 @@ It is designed as **Project 1 (Python Agent Execution Kernel)** of a dual-projec
 | **Codebase Awareness & Guardrails** | `codebase/repo_map.py`, `codebase/treesitter_extractor.py`, `guards/doom_loop.py` | Aider-inspired PageRank structural `<repo_map>` powered by real **Tree-sitter AST** (**Python, Java, TypeScript/TSX**) + **Go** extractor with graceful fallback & Issue-mention boost; `DoomLoopDetector` catching repeated commands, `A-B-A-B` oscillations, and normalized error loops. |
 | **Subagent & Real MCP JSON-RPC 2.0** | `subagent/explorer.py`, `mcp/tool_search.py`, `mcp/jsonrpc_client.py`, `mcp/stdio_server.py` | Read-only isolated exploration subagents (sync & parallel); real **JSON-RPC 2.0 MCP Client & Server** (`StdioMcpClient` / `HttpMcpClient` / `PatchCraftMcpServer`) + BM25 `ToolSearchRegistry` progressive schema disclosure wired directly into `PatchCraftAgent`. |
 | **Safe Editing, Security & Diagnostics** | `tools/editor.py`, `guards/patch_security.py`, `codebase/diagnostics.py` | Unique-match & atomic multi-file `StructuredFileEditor` (`patchcraft-apply-batch` with AST rollback), diff-only `PatchSecurityScanner` (`patchcraft scan-patch` + `SubmissionGuard` gate blocking leaked secrets/injection sinks with redacted reports), and zero-latency Python/Java/TS/JSON/YAML syntax diagnostics. |
-| **Ablation, Holdout Verifier & Best-of-N** | `eval/runner.py`, `eval/verifier.py`, `agents/best_of_n.py`, `eval/swebench_adapter.py` | Built-in `v0_baseline -> v3_full` ablation runner, SWE-bench-style `HoldoutPatchVerifier` (anti-test-tampering + isolated worktree holdout test patch verification), and Test-Time Scaling parallel `BestOfNSolver` ranking verified minimal-churn winners across concurrent worktrees. |
+| **Ablation, Holdout Verifier, Model Router & Eval Gate** | `eval/runner.py`, `eval/verifier.py`, `agents/best_of_n.py`, `agents/model_router.py`, `eval/leaderboard.py`, `eval/swebench_adapter.py` | Built-in `v0_baseline -> v3_full` ablation runner, SWE-bench-style `HoldoutPatchVerifier` (anti-test-tampering + isolated worktree holdout test verification), parallel Test-Time Scaling `BestOfNSolver`, dual-tier `CostAwareModelRouter` (`task_phase` KV-Cache-pinned + `adaptive_turn` escalation matching `primary_model`/`fast_model`), and `EvalLeaderboardAggregator` (`patchcraft eval-report --enforce-gate`) CI quality gate across all archived runs. |
 
 ---
 
@@ -30,9 +30,9 @@ PatchCraft/
 ├── src/
 │   ├── minisweagent/               # Upstream mini-swe-agent v3.1.0 (pure Baseline v0)
 │   └── patchcraft/                 # PatchCraft engineering engine
-│       ├── agents/                 # PatchCraftAgent (cloud hooks + ablation switches) & parallel BestOfNSolver
+│       ├── agents/                 # PatchCraftAgent (cloud hooks + ablation switches), CostAwareModelRouter & parallel BestOfNSolver
 │       ├── checkpoint/             # Atomic CheckpointStore
-│       ├── cli/                    # `patchcraft` Typer CLI (repomap, dep-graph, read-symbol, select-tests, parse-errors, scan-patch, pr-summary, tools-schema, export-swebench, inspect, doctor, verify-patch, worker, mcp-server)
+│       ├── cli/                    # `patchcraft` Typer CLI (repomap, dep-graph, read-symbol, select-tests, parse-errors, scan-patch, pr-summary, tools-schema, export-swebench, eval-report, inspect, doctor, verify-patch, worker, mcp-server)
 │       ├── codebase/               # Tree-sitter Python/Java/TS + Go PageRank RepoMap, AstDependencyGraphAnalyzer (Tarjan SCC), symbol search, SymbolContextReader, FailureDiagnosticsParser, AST AffectedTestSelector & diagnostics
 │       ├── config/                 # DeepSeek YAML configuration
 │       ├── context/                # OutputExternalizer & HierarchicalContextManager
@@ -48,7 +48,7 @@ PatchCraft/
 │       ├── tools/                  # StructuredFileEditor (unique match + atomic batch + rollback), NativeToolSchemaRegistry (Draft 2020-12 OpenAI tools) & pure-Git WorkspaceSnapshotManager (`patchcraft-snapshot`)
 │       └── worker/                 # Stateless PatchCraftRedisWorker
 ├── Dockerfile                      # Production Python 3.12-slim distributed worker image
-└── tests/patchcraft/               # 78 deterministic unit, Native Tool Schemas & SWE-bench Export, AST DepGraph & Tarjan SCC, WorkspaceSnapshotManager, SymbolContextReader, FailureDiagnosticsParser, Diff Security Scanner, Tree-sitter AST/Diagnostics/SymbolSearch/AffectedTestSelector, Atomic Batch Editor, PR Summary & TypeScript, Cooperative Cancel & Doctor CLI, Java 17 Holdout Harness, Trajectory Inspector, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
+└── tests/patchcraft/               # 81 deterministic unit, CostAwareModelRouter & EvalLeaderboard CI Gate, Native Tool Schemas & SWE-bench Export, AST DepGraph & Tarjan SCC, WorkspaceSnapshotManager, SymbolContextReader, FailureDiagnosticsParser, Diff Security Scanner, Tree-sitter AST/Diagnostics/SymbolSearch/AffectedTestSelector, Atomic Batch Editor, PR Summary & TypeScript, Cooperative Cancel & Doctor CLI, Java 17 Holdout Harness, Trajectory Inspector, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
 ```
 
 ---
