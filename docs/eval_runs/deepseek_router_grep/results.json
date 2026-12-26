@@ -1,0 +1,218 @@
+{
+  "timestamp": "2026-12-26T07:03:40.071127+00:00",
+  "model": "deepseek/deepseek-chat",
+  "mode": "adaptive_router_ast_grep",
+  "exit_status": "Submitted",
+  "wall_time_sec": 11.718,
+  "used_ast_grep": true,
+  "router_stats": {
+    "mode": "adaptive_turn",
+    "total_main_turns": 11,
+    "primary_turns": 8,
+    "fast_turns": 3,
+    "fast_share_pct": 27.3,
+    "side_fast_calls": 0,
+    "total_cost_usd": 0.000828
+  },
+  "router_decisions": [
+    {
+      "turn_index": 1,
+      "tier": "fast",
+      "reason": "initial_discovery_turn",
+      "context_chars": 879
+    },
+    {
+      "turn_index": 2,
+      "tier": "fast",
+      "reason": "clean_readonly_navigation",
+      "context_chars": 1398
+    },
+    {
+      "turn_index": 3,
+      "tier": "fast",
+      "reason": "clean_readonly_navigation",
+      "context_chars": 2254
+    },
+    {
+      "turn_index": 4,
+      "tier": "primary",
+      "reason": "error_or_guard_escalation",
+      "context_chars": 3500
+    },
+    {
+      "turn_index": 5,
+      "tier": "primary",
+      "reason": "sticky_primary_after_escalation",
+      "context_chars": 3617
+    },
+    {
+      "turn_index": 6,
+      "tier": "primary",
+      "reason": "sticky_primary_after_escalation",
+      "context_chars": 3760
+    },
+    {
+      "turn_index": 7,
+      "tier": "primary",
+      "reason": "sticky_primary_after_escalation",
+      "context_chars": 4329
+    },
+    {
+      "turn_index": 8,
+      "tier": "primary",
+      "reason": "sticky_primary_after_escalation",
+      "context_chars": 4460
+    },
+    {
+      "turn_index": 9,
+      "tier": "primary",
+      "reason": "sticky_primary_after_escalation",
+      "context_chars": 4505
+    },
+    {
+      "turn_index": 10,
+      "tier": "primary",
+      "reason": "sticky_primary_after_escalation",
+      "context_chars": 4648
+    },
+    {
+      "turn_index": 11,
+      "tier": "primary",
+      "reason": "sticky_primary_after_escalation",
+      "context_chars": 4693
+    }
+  ],
+  "security_scan_clean": true,
+  "trajectory_profile": {
+    "source_kind": "checkpoint",
+    "task_id": "live_router_grep",
+    "status": "COMPLETED",
+    "total_steps": 11,
+    "total_events": 0,
+    "seq_monotonic_ok": true,
+    "seq_anomalies": [],
+    "wall_duration_sec": 0.0,
+    "hitl_wait_sec": 0.0,
+    "prompt_tokens": 17092,
+    "cached_tokens": 14592,
+    "completion_tokens": 682,
+    "overall_cache_hit_pct": 85.4,
+    "cost_usd": 0.000827976,
+    "externalized_count": 0,
+    "externalized_chars_saved": 0,
+    "compaction_count": 0,
+    "compaction_tokens_saved": 0,
+    "doom_loop_triggers": 0,
+    "failed_tool_calls": 0,
+    "todos_total": 0,
+    "todos_done": 0,
+    "event_counts": {},
+    "turns": [
+      {
+        "turn_index": 1,
+        "prompt_tokens": 504,
+        "cached_tokens": 256,
+        "completion_tokens": 56,
+        "cache_hit_pct": 50.8,
+        "command_preview": "patchcraft-grep ERR_LEASE_FENCE_MISMATCH"
+      },
+      {
+        "turn_index": 2,
+        "prompt_tokens": 732,
+        "cached_tokens": 512,
+        "completion_tokens": 45,
+        "cache_hit_pct": 69.9,
+        "command_preview": "patchcraft-read-symbol LeaseCoordinator.release"
+      },
+      {
+        "turn_index": 3,
+        "prompt_tokens": 1021,
+        "cached_tokens": 768,
+        "completion_tokens": 39,
+        "cache_hit_pct": 75.2,
+        "command_preview": "pytest -q"
+      },
+      {
+        "turn_index": 4,
+        "prompt_tokens": 1385,
+        "cached_tokens": 1024,
+        "completion_tokens": 157,
+        "cache_hit_pct": 73.9,
+        "command_preview": "patchcraft-edit {\"path\": \"coord/locks.py\", \"old_str\": \"        # BUG: checks onl"
+      },
+      {
+        "turn_index": 5,
+        "prompt_tokens": 1587,
+        "cached_tokens": 1408,
+        "completion_tokens": 39,
+        "cache_hit_pct": 88.7,
+        "command_preview": "pytest -q"
+      },
+      {
+        "turn_index": 6,
+        "prompt_tokens": 1667,
+        "cached_tokens": 1408,
+        "completion_tokens": 117,
+        "cache_hit_pct": 84.5,
+        "command_preview": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+      },
+      {
+        "turn_index": 7,
+        "prompt_tokens": 1872,
+        "cached_tokens": 1664,
+        "completion_tokens": 40,
+        "cache_hit_pct": 88.9,
+        "command_preview": "git status --porcelain"
+      },
+      {
+        "turn_index": 8,
+        "prompt_tokens": 1966,
+        "cached_tokens": 1792,
+        "completion_tokens": 50,
+        "cache_hit_pct": 91.1,
+        "command_preview": "rm -rf tests/__pycache__ coord/__pycache__"
+      },
+      {
+        "turn_index": 9,
+        "prompt_tokens": 2041,
+        "cached_tokens": 1792,
+        "completion_tokens": 39,
+        "cache_hit_pct": 87.8,
+        "command_preview": "pytest -q"
+      },
+      {
+        "turn_index": 10,
+        "prompt_tokens": 2121,
+        "cached_tokens": 1920,
+        "completion_tokens": 50,
+        "cache_hit_pct": 90.5,
+        "command_preview": "rm -rf tests/__pycache__ coord/__pycache__"
+      },
+      {
+        "turn_index": 11,
+        "prompt_tokens": 2196,
+        "cached_tokens": 2048,
+        "completion_tokens": 50,
+        "cache_hit_pct": 93.3,
+        "command_preview": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+      }
+    ],
+    "cache_breaks": [],
+    "warnings": []
+  },
+  "verification": {
+    "resolved": true,
+    "patch_applies_cleanly": true,
+    "touched_files": [
+      "coord/locks.py"
+    ],
+    "disallowed_test_edits": [],
+    "diff_added_lines": 3,
+    "diff_deleted_lines": 3,
+    "total_churn": 6,
+    "test_returncode": 0,
+    "test_output": "..                                                                       [100%]\n2 passed in 0.03s\n",
+    "error": ""
+  },
+  "model_patch": "diff --git a/coord/locks.py b/coord/locks.py\nindex ae53931..3557633 100644\n--- a/coord/locks.py\n+++ b/coord/locks.py\n@@ -73,9 +73,9 @@ class LeaseCoordinator:\n         cur = self._leases.get(key)\n         if cur is None:\n             return False\n-        # BUG: checks only owner OR token instead of BOTH owner AND fence_token,\n-        # allowing a stale zombie owner to delete a newer lease!\n-        if cur.owner != owner and cur.fence_token != fence_token:\n+        # A release is only valid when BOTH the owner and the fence token match;\n+        # otherwise a stale zombie owner could delete a newer lease.\n+        if cur.owner != owner or cur.fence_token != fence_token:\n             raise LeaseFenceError(f'ERR_LEASE_FENCE_MISMATCH: expected={cur.owner}#{cur.fence_token}')\n         del self._leases[key]\n         return True\n"
+}

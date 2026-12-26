@@ -78,6 +78,22 @@ _BUILTIN_TOOL_SPECS: tuple[NativeToolSpec, ...] = (
         },
     ),
     NativeToolSpec(
+        name="grep_code",
+        description="AST-aware bounded text/regex search across workspace code and config files, returning matching lines with enclosing Tree-sitter AST symbols.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "pattern": {"type": "string", "minLength": 1, "maxLength": 256},
+                "glob": {"type": "string"},
+                "regex": {"type": "boolean"},
+                "case_sensitive": {"type": "boolean"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+            },
+            "required": ["pattern"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
         name="view_file",
         description="View a bounded line range of a file inside the workspace with line numbers.",
         parameters={
@@ -270,6 +286,16 @@ class NativeToolSchemaRegistry:
             return {"tool_name": "bash", "command": f"patchcraft-find-symbol {arguments['query']}"}
         if tool_name == "find_references":
             return {"tool_name": "bash", "command": f"patchcraft-find-refs {arguments['symbol']}"}
+        if tool_name == "grep_code":
+            return {
+                "tool_name": "grep_code",
+                "command": f"patchcraft-grep {arguments['pattern']}",
+                "pattern": arguments["pattern"],
+                "glob": arguments.get("glob", ""),
+                "regex": bool(arguments.get("regex", False)),
+                "case_sensitive": bool(arguments.get("case_sensitive", True)),
+                "limit": int(arguments.get("limit", 30)),
+            }
         if tool_name == "view_file":
             start = arguments.get("start_line", 1)
             end = arguments.get("end_line", start + 119)

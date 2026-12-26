@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from patchcraft.codebase.repo_map import FileOutline, SymbolDef
+from patchcraft.codebase.models import FileOutline, SymbolDef
 
 _LANGUAGE_CACHE: dict[str, Any] = {}
 

@@ -10,7 +10,7 @@ from minisweagent import Model
 _ESCALATION_SIGNALS_RE = re.compile(
     r"(DOOM LOOP WARNING|SUBMISSION GUARD BLOCKED|STRUCTURED FAILURE LOCATIONS|"
     r"Traceback \(most recent call last\)|BUILD FAILURE|AssertionError|SyntaxError|"
-    r"error TS\d+|cannot find symbol|DIAGNOSTIC WARNINGS|ROLLED BACK|"
+    r"error TS\d+|cannot find symbol|DIAGNOSTIC WARNINGS|ROLLED BACK|\b\d+\s+failed\b|\bFAILED\b|"
     r"returncode['\"]?\s*[:=]\s*[1-9]|<returncode>\s*[1-9]\d*\s*</returncode>)",
     re.IGNORECASE,
 )
@@ -19,6 +19,7 @@ _ROUTINE_NAV_COMMANDS = (
     "patchcraft-read-symbol",
     "patchcraft-find-symbol",
     "patchcraft-find-refs",
+    "patchcraft-grep",
     "patchcraft-view",
     "patchcraft-select-tests",
     "patchcraft-diff",
@@ -72,6 +73,7 @@ class CostAwareModelRouter:
         self._consecutive_fast: int = 0
         self._escalated_sticky: bool = False
         self._side_fast_calls: int = 0
+        self._accumulated_cost_usd: float = 0.0
 
     @property
     def n_calls(self) -> int:
@@ -79,7 +81,8 @@ class CostAwareModelRouter:
 
     @property
     def cost(self) -> float:
-        return float(getattr(self.primary_model, "cost", 0.0)) + float(getattr(self.fast_model, "cost", 0.0))
+        model_cost = float(getattr(self.primary_model, "cost", 0.0)) + float(getattr(self.fast_model, "cost", 0.0))
+        return max(self._accumulated_cost_usd, model_cost)
 
     def _estimate_chars(self, messages: list[dict[str, Any]]) -> int:
         return sum(len(str(m.get("content", ""))) for m in messages)
@@ -90,12 +93,25 @@ class CostAwareModelRouter:
                 acts = (msg.get("extra") or {}).get("actions") or []
                 if acts:
                     return str(acts[-1].get("command", "")).strip()
+                tcs = msg.get("tool_calls") or []
+                if tcs and isinstance(tcs[-1], dict):
+                    fn = tcs[-1].get("function") or {}
+                    raw_args = fn.get("arguments", "")
+                    if isinstance(raw_args, str) and '"command"' in raw_args:
+                        import json
+
+                        try:
+                            return str(json.loads(raw_args).get("command", "")).strip()
+                        except Exception:
+                            pass
                 break
         return ""
 
-    def _last_user_observation(self, messages: list[dict[str, Any]]) -> dict[str, Any] | None:
-        for msg in reversed(messages):
-            if msg.get("role") == "user":
+    def _last_observation(self, messages: list[dict[str, Any]]) -> dict[str, Any] | None:
+        # Match both OpenAI/LiteLLM `role="tool"` observations and text-mode `role="user"` observations (skipping initial task prompt)
+        for idx in range(len(messages) - 1, 1, -1):
+            msg = messages[idx]
+            if msg.get("role") in ("tool", "user"):
                 return msg
         return None
 
@@ -111,7 +127,7 @@ class CostAwareModelRouter:
             self._escalated_sticky = self.config.sticky_primary_after_escalation
             return "primary", f"context_chars({ctx_chars})>=threshold({self.config.escalate_after_chars})"
 
-        last_obs = self._last_user_observation(messages)
+        last_obs = self._last_observation(messages)
         obs_text = str(last_obs.get("content", "")) if last_obs else ""
         obs_rc = last_obs.get("returncode") if last_obs else None
         if obs_rc is None and last_obs and isinstance(last_obs.get("extra"), dict):
@@ -151,6 +167,7 @@ class CostAwareModelRouter:
         self.decisions.append(decision)
         resp = chosen.query(messages, **kwargs)
         extra = dict(resp.get("extra") or {})
+        self._accumulated_cost_usd += float(extra.get("cost") or 0.0)
         extra["routed_tier"] = tier
         extra["routing_reason"] = reason
         resp = {**resp, "extra": extra}

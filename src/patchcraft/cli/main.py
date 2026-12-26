@@ -87,6 +87,27 @@ def worker(
         typer.echo("PatchCraft worker shutting down cleanly.")
 
 
+@app.command(name="grep")
+def grep_code(
+    pattern: str = typer.Argument(..., help="Literal substring or regex pattern to search across code & config files"),
+    repo: str = typer.Option(".", "--repo", "-r", help="Repository root directory"),
+    glob: str = typer.Option("", "--glob", "-g", help="Optional filename/path glob filter (e.g. '*.java')"),
+    regex: bool = typer.Option(False, "--regex", "-E", help="Treat pattern as a regular expression"),
+    ignore_case: bool = typer.Option(False, "--ignore-case", "-i", help="Case-insensitive matching"),
+    limit: int = typer.Option(30, "--limit", "-n", help="Maximum matched lines to return"),
+) -> None:
+    """AST-aware workspace grep binding every matched line to its enclosing Tree-sitter symbol."""
+    from patchcraft.codebase import CodebaseSearchIndex
+
+    idx = CodebaseSearchIndex(repo)
+    try:
+        hits = idx.grep(pattern, regex=regex, case_sensitive=not ignore_case, glob_pattern=glob, limit=limit)
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(CodebaseSearchIndex.format_grep_hits(hits, pattern))
+
+
 @app.command(name="find-symbol")
 def find_symbol(
     path: str = typer.Argument(".", help="Repository root directory"),

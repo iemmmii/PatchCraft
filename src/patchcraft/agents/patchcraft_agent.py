@@ -666,6 +666,54 @@ class PatchCraftAgent(DefaultAgent):
                     outputs.append({"output": f"[READ SYMBOL ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
                 continue
 
+            if self.codebase_search is not None and (
+                tool_name == "grep_code" or vcmd.startswith("patchcraft-grep ")
+            ):
+                import shlex
+
+                try:
+                    if tool_name == "grep_code":
+                        g_pat = str(action.get("pattern", ""))
+                        g_glob = str(action.get("glob", ""))
+                        g_regex = bool(action.get("regex", False))
+                        g_case = bool(action.get("case_sensitive", True))
+                        g_limit = int(action.get("limit", 30))
+                    else:
+                        toks = shlex.split(vcmd.removeprefix("patchcraft-grep ").strip())
+                        g_glob, g_regex, g_case, g_limit = "", False, True, 30
+                        pos_parts: list[str] = []
+                        idx_t = 0
+                        while idx_t < len(toks):
+                            tok = toks[idx_t]
+                            if tok in ("--glob", "-g") and idx_t + 1 < len(toks):
+                                g_glob = toks[idx_t + 1]
+                                idx_t += 2
+                            elif tok in ("--regex", "-E"):
+                                g_regex = True
+                                idx_t += 1
+                            elif tok in ("--ignore-case", "-i"):
+                                g_case = False
+                                idx_t += 1
+                            elif tok in ("--limit", "-n") and idx_t + 1 < len(toks):
+                                g_limit = int(toks[idx_t + 1])
+                                idx_t += 2
+                            else:
+                                pos_parts.append(tok)
+                                idx_t += 1
+                        g_pat = " ".join(pos_parts).strip()
+                    hits = self.codebase_search.grep(
+                        g_pat,
+                        regex=g_regex,
+                        case_sensitive=g_case,
+                        glob_pattern=g_glob,
+                        limit=g_limit,
+                    )
+                    self.emit_event(EventType.TOOL_CALL, {"tool_name": "grep_code", "pattern": g_pat, "hits": len(hits)})
+                    outputs.append({"output": CodebaseSearchIndex.format_grep_hits(hits, g_pat), "returncode": 0, "exception_info": ""})
+                except ValueError as exc:
+                    outputs.append({"output": f"[GREP CODE ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
+                continue
+
             if self.codebase_search is not None and vcmd.startswith(("patchcraft-find-symbol ", "patchcraft-find-refs ")):
                 if vcmd.startswith("patchcraft-find-symbol "):
                     q = vcmd.removeprefix("patchcraft-find-symbol ").strip().strip("'\"")

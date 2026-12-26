@@ -61,6 +61,23 @@ def test_cost_aware_model_router_adaptive_turn_escalates_on_errors_and_routes_si
     assert stats["fast_turns"] == 2
     assert stats["primary_turns"] == 1
     assert stats["side_fast_calls"] == 1
+    assert stats["total_cost_usd"] > 0.0
+
+    # Review #19 regression: OpenAI/LiteLLM `role="tool"` failure observations MUST trigger error_or_guard_escalation!
+    router = CostAwareModelRouter(
+        primary_model=DeterministicModel(outputs=[make_output("Primary", [{"command": "ls"}], cost=0.05)]),
+        fast_model=DeterministicModel(outputs=[make_output("Fast", [{"command": "ls"}], cost=0.01)]),
+        config=ModelRouterConfig(mode="adaptive_turn"),
+    )
+    tool_fail_history = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "fix bug"},
+        {"role": "assistant", "content": "run tests", "extra": {"actions": [{"command": "pytest -q"}]}},
+        {"role": "tool", "content": "<returncode>1</returncode>\n<output>1 failed in 0.02s\nAssertionError</output>"},
+    ]
+    resp = router.query(tool_fail_history)
+    assert resp["extra"]["routed_tier"] == "primary"
+    assert resp["extra"]["routing_reason"] == "error_or_guard_escalation"
 
 
 def test_task_phase_router_pins_main_loop_for_kv_cache_and_uses_fast_model_for_subagent(tmp_path: Path) -> None:

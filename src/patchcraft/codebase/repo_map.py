@@ -8,27 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-DEFAULT_IGNORE_DIRS = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".svn",
-        ".venv",
-        "venv",
-        "env",
-        "__pycache__",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        "node_modules",
-        "target",
-        "build",
-        "dist",
-        ".idea",
-        ".vscode",
-        ".gradle",
-    }
-)
+from patchcraft.codebase.models import DEFAULT_IGNORE_DIRS, FileOutline, SymbolDef
 
 _JAVA_TYPE_RE = re.compile(
     r"^\s*(?:public|protected|private)?\s*(?:static\s+)?(?:final\s+|abstract\s+|sealed\s+)?\b"
@@ -43,25 +23,6 @@ _JAVA_TYPE_TOKEN_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\b")
 _GO_TYPE_RE = re.compile(r"^\s*type\s+([A-Za-z_]\w*)\s+(struct|interface)\b")
 _GO_FUNC_RE = re.compile(r"^\s*func\s+(?:\(([^)]+)\)\s+)?([A-Za-z_]\w*)\s*\(([^)]*)\)")
 _QUERY_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
-
-
-@dataclass(frozen=True)
-class SymbolDef:
-    kind: str       # class | interface | record | enum | def | method
-    name: str
-    signature: str
-    line: int
-    parent: str | None = None
-    end_line: int | None = None
-
-
-@dataclass
-class FileOutline:
-    rel_path: str
-    language: str
-    symbols: list[SymbolDef] = field(default_factory=list)
-    references: set[str] = field(default_factory=set)
-    score: float = 0.0
 
 
 class RepoMapConfig(BaseModel):

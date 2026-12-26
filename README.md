@@ -32,8 +32,8 @@ PatchCraft/
 │   └── patchcraft/                 # PatchCraft engineering engine
 │       ├── agents/                 # PatchCraftAgent (cloud hooks + ablation switches), CostAwareModelRouter & parallel BestOfNSolver
 │       ├── checkpoint/             # Atomic CheckpointStore
-│       ├── cli/                    # `patchcraft` Typer CLI (repomap, dep-graph, read-symbol, select-tests, parse-errors, scan-patch, pr-summary, tools-schema, export-swebench, eval-report, inspect, doctor, verify-patch, worker, mcp-server)
-│       ├── codebase/               # Tree-sitter Python/Java/TS + Go PageRank RepoMap, AstDependencyGraphAnalyzer (Tarjan SCC), symbol search, SymbolContextReader, FailureDiagnosticsParser, AST AffectedTestSelector & diagnostics
+│       ├── cli/                    # `patchcraft` Typer CLI (repomap, dep-graph, grep, read-symbol, select-tests, parse-errors, scan-patch, pr-summary, tools-schema, export-swebench, eval-report, inspect, doctor, verify-patch, worker, mcp-server)
+│       ├── codebase/               # Zero-cycle Tree-sitter Python/Java/TS + Go PageRank RepoMap, models.py, AstDependencyGraphAnalyzer (Tarjan SCC), symbol/ref search & AST-aware grep (`patchcraft-grep` / `grep_code`), SymbolContextReader, FailureDiagnosticsParser, AST AffectedTestSelector & diagnostics
 │       ├── config/                 # DeepSeek YAML configuration
 │       ├── context/                # OutputExternalizer & HierarchicalContextManager
 │       ├── contracts/              # Pydantic v2 models validated against contracts/*.schema.json
@@ -48,7 +48,7 @@ PatchCraft/
 │       ├── tools/                  # StructuredFileEditor (unique match + atomic batch + rollback), NativeToolSchemaRegistry (Draft 2020-12 OpenAI tools) & pure-Git WorkspaceSnapshotManager (`patchcraft-snapshot`)
 │       └── worker/                 # Stateless PatchCraftRedisWorker
 ├── Dockerfile                      # Production Python 3.12-slim distributed worker image
-└── tests/patchcraft/               # 81 deterministic unit, CostAwareModelRouter & EvalLeaderboard CI Gate, Native Tool Schemas & SWE-bench Export, AST DepGraph & Tarjan SCC, WorkspaceSnapshotManager, SymbolContextReader, FailureDiagnosticsParser, Diff Security Scanner, Tree-sitter AST/Diagnostics/SymbolSearch/AffectedTestSelector, Atomic Batch Editor, PR Summary & TypeScript, Cooperative Cancel & Doctor CLI, Java 17 Holdout Harness, Trajectory Inspector, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
+└── tests/patchcraft/               # 84 deterministic unit, AST-Aware Grep & Cycle-Free Codebase, CostAwareModelRouter & EvalLeaderboard CI Gate, Native Tool Schemas & SWE-bench Export, AST DepGraph & Tarjan SCC, WorkspaceSnapshotManager, SymbolContextReader, FailureDiagnosticsParser, Diff Security Scanner, Tree-sitter AST/Diagnostics/SymbolSearch/AffectedTestSelector, Atomic Batch Editor, PR Summary & TypeScript, Cooperative Cancel & Doctor CLI, Java 17 Holdout Harness, Trajectory Inspector, Episodic Memory, Worktree, Todo Planner, SubmissionGuard, Worker DLQ/XAUTOCLAIM, Best-of-N & MCP tests
 ```
 
 ---
@@ -123,6 +123,7 @@ Reproduce anytime via:
 | **Atomic Multi-File Batch Edit + AST Test Selector** (`deepseek_batch_selector/`) | `deepseek-chat` + `patchcraft-apply-batch` + `patchcraft-select-tests` + `TrajectoryAnalyzer` | `4.805s` | **PASS** (2-file atomic commit, 0 test edits) | `Submitted` in `5` steps, `84.8%` KV-Cache hit (`0` Cache Breaks), `8`-line surgical diff, skipped unrelated tests via AST graph |
 | **Noisy-Log Failure Localization + Diff Security** (`deepseek_failure_localization/`) | `deepseek-chat` + `OutputExternalizer` + `FailureDiagnosticsParser` (AST binding) + `PatchSecurityScanner` | `9.299s` | **PASS** (0 test edits, `CLEAN` security scan) | `Submitted` in `5` steps, **`91.4%` KV-Cache hit (`0` Cache Breaks)**, auto-injected AST `[STRUCTURED FAILURE LOCATIONS]` even under `\| tail -40` masked exit code |
 | **Native OpenAI Function Calling** (`deepseek_native_tools/`) | `deepseek-chat` + `NativeToolSchemaRegistry` (Draft 2020-12 `tools=[...]` -> `read_symbol` / `edit_file` / `select_affected_tests`) | `9.460s` | **PASS** (0 test edits, 6-line minimal diff) | **`89.5%` KV-Cache hit**, zero shell-command syntax prompting — dispatched strictly via validated native JSON `tool_calls` |
+| **AST-Aware `patchcraft-grep` + `CostAwareModelRouter`** (`deepseek_router_grep/`) | `deepseek-chat` + `patchcraft-grep` (error-code -> Tree-sitter symbol) + `CostAwareModelRouter(mode="adaptive_turn")` | `11.718s` | **PASS** (hidden fence-token holdout, 0 test edits, `CLEAN` security) | **`85.4%` KV-Cache hit (`0` Cache Breaks)**, `fast_turns=3` (discovery/nav) -> auto `error_or_guard_escalation` to `primary_turns=8`, 6-line minimal diff |
 
 ---
 

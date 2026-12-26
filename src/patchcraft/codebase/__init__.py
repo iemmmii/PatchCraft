@@ -25,7 +25,7 @@ from patchcraft.codebase.repo_map import (
     extract_java_outline,
     extract_python_outline,
 )
-from patchcraft.codebase.search import CodebaseSearchIndex, ReferenceHit, SymbolHit
+from patchcraft.codebase.search import CodebaseSearchIndex, GrepHit, ReferenceHit, SymbolHit
 from patchcraft.codebase.symbol_reader import SymbolContextReader, SymbolSlice
 from patchcraft.codebase.test_selector import AffectedTestSelector, SelectedTest, TestSelectionResult
 from patchcraft.codebase.treesitter_extractor import extract_with_treesitter, is_treesitter_available
@@ -42,6 +42,7 @@ __all__ = [
     "FailureFrame",
     "FileDependencyNode",
     "FileOutline",
+    "GrepHit",
     "ReferenceHit",
     "RepoMapConfig",
     "RepoMapGenerator",
