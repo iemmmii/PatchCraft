@@ -295,6 +295,31 @@ def dep_graph(
         typer.echo(report.render_markdown(top_n=top))
 
 
+@app.command(name="rename-symbol")
+def rename_symbol(
+    old_name: str = typer.Argument(..., help="Exact identifier name to rename"),
+    new_name: str = typer.Argument(..., help="Replacement valid identifier name"),
+    repo: str = typer.Option(".", "--repo", "-r", help="Repository root directory"),
+    glob: str = typer.Option("", "--glob", "-g", help="Optional filename/path glob filter (e.g. '*.py')"),
+    apply: bool = typer.Option(False, "--apply", help="Apply changes to disk (defaults to safe dry-run preview)"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON result"),
+) -> None:
+    """AST-precision multi-file symbol refactoring (preserves comments, string literals & substrings)."""
+    from patchcraft.tools.renamer import AstSymbolRenamer
+
+    try:
+        res = AstSymbolRenamer(repo).rename(old_name, new_name, scope_glob=glob, dry_run=not apply)
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        typer.echo(res.model_dump_json(indent=2))
+    else:
+        typer.echo(res.format_text())
+    if not res.ok:
+        raise typer.Exit(code=1)
+
+
 @app.command(name="outline")
 def outline_file(
     rel_path: str = typer.Argument(..., help="Relative source file path inside the repository"),

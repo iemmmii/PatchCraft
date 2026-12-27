@@ -216,6 +216,21 @@ _BUILTIN_TOOL_SPECS: tuple[NativeToolSpec, ...] = (
         },
     ),
     NativeToolSpec(
+        name="rename_symbol",
+        description="AST-precision multi-file symbol rename (Python/Java/TS/Go) targeting ONLY identifier AST nodes without corrupting comments, string literals, or substrings. Supports dry_run preview and atomic syntax rollback.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "old_name": {"type": "string", "minLength": 1},
+                "new_name": {"type": "string", "minLength": 1},
+                "scope_glob": {"type": "string"},
+                "dry_run": {"type": "boolean"},
+            },
+            "required": ["old_name", "new_name"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
         name="apply_patch",
         description="Atomically apply a standard multi-file unified diff patch inside the workspace with pre-patch Git snapshot and Tree-sitter syntax rollback.",
         parameters={
@@ -437,6 +452,17 @@ class NativeToolSchemaRegistry:
                 ensure_ascii=False,
             )
             return {"tool_name": "bash", "command": f"patchcraft-apply-batch {payload}"}
+        if tool_name == "rename_symbol":
+            payload = json.dumps(
+                {
+                    "old_name": arguments["old_name"],
+                    "new_name": arguments["new_name"],
+                    "scope_glob": arguments.get("scope_glob", ""),
+                    "dry_run": bool(arguments.get("dry_run", False)),
+                },
+                ensure_ascii=False,
+            )
+            return {"tool_name": "bash", "command": f"patchcraft-rename-symbol {payload}"}
         if tool_name == "apply_patch":
             payload = json.dumps(
                 {

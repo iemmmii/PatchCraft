@@ -925,6 +925,53 @@ class PatchCraftAgent(DefaultAgent):
                 )
                 continue
 
+            if self.workspace_root is not None and vcmd.startswith("patchcraft-rename-symbol "):
+                from patchcraft.tools.renamer import AstSymbolRenamer
+
+                try:
+                    spec = self._parse_json_cli_arg(vcmd.removeprefix("patchcraft-rename-symbol "))
+                    if not isinstance(spec, dict):
+                        raise ValueError("patchcraft-rename-symbol requires a JSON object with old_name and new_name.")
+                    dry_flag = bool(spec.get("dry_run", False))
+                    if not dry_flag:
+                        eval_res = self.policy_guard.evaluate(vcmd)
+                        if eval_res.verdict == PolicyVerdict.DENY:
+                            outputs.append({"output": f"[POLICY DENIED] {eval_res.reason}", "returncode": 126, "exception_info": "PolicyDenied"})
+                            continue
+                        if self.snapshot_manager is not None:
+                            self._batch_snapshot_seq += 1
+                            try:
+                                self.snapshot_manager.save(f"auto_pre_batch_{self._batch_snapshot_seq}")
+                            except Exception:
+                                pass
+                    ren_res = AstSymbolRenamer(self.workspace_root).rename(
+                        str(spec.get("old_name", "")),
+                        str(spec.get("new_name", "")),
+                        scope_glob=str(spec.get("scope_glob", "")),
+                        dry_run=dry_flag,
+                    )
+                    self.emit_event(
+                        EventType.TOOL_CALL,
+                        {
+                            "tool_name": "rename_symbol",
+                            "old_name": ren_res.old_name,
+                            "new_name": ren_res.new_name,
+                            "dry_run": ren_res.dry_run,
+                            "occurrences": ren_res.total_occurrences,
+                            "files": len(ren_res.files_changed),
+                        },
+                    )
+                    outputs.append(
+                        {
+                            "output": ren_res.format_text(),
+                            "returncode": 0 if ren_res.ok else 1,
+                            "exception_info": "",
+                        }
+                    )
+                except Exception as exc:
+                    outputs.append({"output": f"[RENAME SYMBOL ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
+                continue
+
             # Stage 1 M4: Intercept StructuredFileEditor virtual commands (patchcraft-view / edit / apply-batch / diff / rollback)
             if self.file_editor is not None and (
                 vcmd == "patchcraft-diff"

@@ -130,7 +130,7 @@ from patchcraft.subagent import (
     ExplorationSubagentRunner,
     ReadOnlyEnvironmentWrapper,
 )
-from patchcraft.tools import EditResult, StructuredFileEditor
+from patchcraft.tools import AstSymbolRenamer, EditResult, RenameResult, StructuredFileEditor
 from patchcraft.worker import PatchCraftRedisWorker
 
 __all__ = [
@@ -139,6 +139,7 @@ __all__ = [
     "AgentEvent",
     "ApprovalDecision",
     "ApprovalRequired",
+    "AstSymbolRenamer",
     "AttachableDockerConfig",
     "AttachableDockerEnvironment",
     "BestOfNResult",
@@ -206,6 +207,7 @@ __all__ = [
     "RecordedTrajectoryModel",
     "RedisStreamEventSink",
     "ReferenceHit",
+    "RenameResult",
     "RepairLesson",
     "ReplayReport",
     "RepoMapConfig",
