@@ -49,6 +49,39 @@ _BUILTIN_TOOL_SPECS: tuple[NativeToolSpec, ...] = (
         },
     ),
     NativeToolSpec(
+        name="manage_plan",
+        description="Create, update, inspect, or scope-drift-check a structured multi-file engineering execution plan persisted across checkpoints.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["set", "update_step", "show", "check"]},
+                "hypothesis": {"type": "string"},
+                "target_files": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                "verification_command": {"type": "string"},
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "step_id": {"type": "string"},
+                            "kind": {"type": "string", "enum": ["INVESTIGATE", "EDIT", "VERIFY", "REVIEW"]},
+                            "title": {"type": "string", "minLength": 1},
+                            "status": {"type": "string", "enum": ["PENDING", "IN_PROGRESS", "DONE", "SKIPPED"]},
+                            "evidence": {"type": "string"},
+                        },
+                        "required": ["title"],
+                        "additionalProperties": False,
+                    },
+                },
+                "step_id": {"type": "string"},
+                "status": {"type": "string", "enum": ["PENDING", "IN_PROGRESS", "DONE", "SKIPPED"]},
+                "evidence": {"type": "string"},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
         name="review_patch",
         description="Run AST-aware pre-submission semantic & security self-review on the current git diff, checking swallowed exceptions, test weakening, churn, and affected tests.",
         parameters={
@@ -327,6 +360,33 @@ class NativeToolSchemaRegistry:
             return {"tool_name": "bash", "command": arguments["command"]}
         if tool_name == "outline_file":
             return {"tool_name": "bash", "command": f"patchcraft-outline {arguments['path']}"}
+        if tool_name == "manage_plan":
+            act = arguments["action"]
+            if act in ("show", "check"):
+                return {"tool_name": "bash", "command": f"patchcraft-plan {act}"}
+            if act == "set":
+                payload = json.dumps(
+                    {
+                        "hypothesis": arguments.get("hypothesis", ""),
+                        "target_files": arguments.get("target_files", []),
+                        "verification_command": arguments.get("verification_command", ""),
+                        "steps": arguments.get("steps", []),
+                    },
+                    ensure_ascii=False,
+                )
+                return {"tool_name": "bash", "command": f"patchcraft-plan set {payload}"}
+            if act == "update_step":
+                if not arguments.get("step_id") or not arguments.get("status"):
+                    raise ValueError("manage_plan action='update_step' requires 'step_id' and 'status'")
+                payload = json.dumps(
+                    {
+                        "step_id": arguments["step_id"],
+                        "status": arguments["status"],
+                        "evidence": arguments.get("evidence", ""),
+                    },
+                    ensure_ascii=False,
+                )
+                return {"tool_name": "bash", "command": f"patchcraft-plan step {payload}"}
         if tool_name == "review_patch":
             return {"tool_name": "bash", "command": "patchcraft-review"}
         if tool_name == "read_symbol":

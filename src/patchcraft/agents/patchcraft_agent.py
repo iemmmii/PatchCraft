@@ -14,6 +14,7 @@ from minisweagent.environments.docker import DockerEnvironment
 from minisweagent.exceptions import FormatError, InterruptAgentFlow, Submitted
 
 from patchcraft.agents.model_router import CostAwareModelRouter, ModelRouterConfig
+from patchcraft.agents.plan_manager import PatchPlanManager
 from patchcraft.checkpoint.store import CheckpointStore
 from patchcraft.codebase.repo_map import RepoMapConfig, RepoMapGenerator
 from patchcraft.codebase.search import CodebaseSearchIndex
@@ -140,6 +141,7 @@ class PatchCraftAgent(DefaultAgent):
         self.policy_guard: CommandPolicyGuard = policy_guard or CommandPolicyGuard(self.config.policy)
         self.output_externalizer = OutputExternalizer(self.config.externalizer)
         self.budget_monitor = ContextBudgetMonitor(self.config.budget_monitor)
+        self.plan_manager = PatchPlanManager()
         self.doom_loop_detector = DoomLoopDetector(self.config.doom_loop)
         self.repo_map_generator = RepoMapGenerator(self.config.repo_map)
         self.tool_registry: ToolSearchRegistry | None = tool_registry
@@ -226,6 +228,8 @@ class PatchCraftAgent(DefaultAgent):
         if callable(export_ctx):
             context_state = dict(export_ctx())
         context_state["budget_monitor"] = self.budget_monitor.export_state()
+        if self.plan_manager.plan is not None:
+            context_state["execution_plan"] = self.plan_manager.export_state()
         return CheckpointState(
             task_id=self.task_id,
             checkpoint_id=checkpoint_id,
@@ -482,6 +486,68 @@ class PatchCraftAgent(DefaultAgent):
             }
         except Exception as exc:
             return {"output": f"[SNAPSHOT ERROR] {exc}", "returncode": 1, "exception_info": str(exc)}
+
+    def _run_plan_command(self, stripped_cmd: str) -> dict[str, Any]:
+        """Manage persistent structured ExecutionPlan (`patchcraft-plan set|step|show|check`)."""
+        try:
+            if stripped_cmd in ("patchcraft-plan", "patchcraft-plan show"):
+                return {"output": self.plan_manager.format_plan(), "returncode": 0, "exception_info": ""}
+
+            if stripped_cmd == "patchcraft-plan check":
+                touched: list[str] = []
+                if self.workspace_root is not None:
+                    touched = SubmissionGuard(
+                        self.workspace_root, SubmissionGuardConfig(enabled=True)
+                    )._detect_touched_files()
+                drift = self.plan_manager.check_drift(touched)
+                self.emit_event(
+                    EventType.TOOL_CALL,
+                    {
+                        "tool_name": "plan_check",
+                        "has_drift": drift["has_drift"],
+                        "unplanned_files": drift["unplanned_files"],
+                    },
+                )
+                return {
+                    "output": self.plan_manager.format_drift_report(touched),
+                    "returncode": 0,
+                    "exception_info": "",
+                }
+
+            if stripped_cmd.startswith("patchcraft-plan set "):
+                raw = self._parse_json_cli_arg(stripped_cmd.removeprefix("patchcraft-plan set "))
+                if not isinstance(raw, dict):
+                    raise ValueError("patchcraft-plan set requires a JSON object.")
+                plan = self.plan_manager.set_plan(
+                    hypothesis=str(raw.get("hypothesis", "")),
+                    target_files=list(raw.get("target_files") or []),
+                    verification_command=str(raw.get("verification_command", "")),
+                    steps=list(raw.get("steps") or []),
+                )
+                self.emit_event(
+                    EventType.METRIC_UPDATE,
+                    {
+                        "kind": "execution_plan",
+                        "target_files": plan.target_files,
+                        "total_steps": len(plan.steps),
+                    },
+                )
+                return {"output": self.plan_manager.format_plan(), "returncode": 0, "exception_info": ""}
+
+            if stripped_cmd.startswith("patchcraft-plan step "):
+                raw = self._parse_json_cli_arg(stripped_cmd.removeprefix("patchcraft-plan step "))
+                if not isinstance(raw, dict):
+                    raise ValueError("patchcraft-plan step requires a JSON object with step_id and status.")
+                self.plan_manager.update_step(
+                    str(raw.get("step_id", "")),
+                    str(raw.get("status", "")),
+                    evidence=str(raw.get("evidence", "")),
+                )
+                return {"output": self.plan_manager.format_plan(), "returncode": 0, "exception_info": ""}
+
+            return {"output": f"Unknown plan command: {stripped_cmd}", "returncode": 2, "exception_info": ""}
+        except Exception as exc:
+            return {"output": f"[PLAN ERROR] {exc}", "returncode": 1, "exception_info": str(exc)}
 
     def _run_todo_command(self, stripped_cmd: str) -> dict[str, Any]:
         """Manage persistent CheckpointState.todo_items (`patchcraft-todo set|update|list`)."""
@@ -835,6 +901,13 @@ class PatchCraftAgent(DefaultAgent):
             if vcmd == "patchcraft-todo list" or vcmd.startswith("patchcraft-todo "):
                 todo_out = self._run_todo_command(vcmd)
                 outputs.append(todo_out)
+                continue
+
+            if vcmd in ("patchcraft-plan", "patchcraft-plan show", "patchcraft-plan check") or vcmd.startswith(
+                ("patchcraft-plan set ", "patchcraft-plan step ")
+            ):
+                plan_out = self._run_plan_command(vcmd)
+                outputs.append(plan_out)
                 continue
 
             if vcmd == "patchcraft-status":
@@ -1207,6 +1280,8 @@ class PatchCraftAgent(DefaultAgent):
             restore_ctx(state.context_state)
         if isinstance(state.context_state, dict) and "budget_monitor" in state.context_state:
             self.budget_monitor.restore_state(state.context_state.get("budget_monitor"))
+        if isinstance(state.context_state, dict) and "execution_plan" in state.context_state:
+            self.plan_manager.restore_state(state.context_state.get("execution_plan"))
         self.metrics = state.metrics.model_copy(deep=True)
 
         self.emit_event(
