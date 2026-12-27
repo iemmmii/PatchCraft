@@ -252,6 +252,24 @@ def diff_runs(
         raise typer.Exit(code=1)
 
 
+@app.command(name="audit-evals")
+def audit_evals(
+    eval_dir: str = typer.Argument("docs/eval_runs", help="Directory containing archived PatchCraft benchmark runs"),
+    strict: bool = typer.Option(False, "--strict", help="Exit 1 if any archived run fails integrity/security/secret audit"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON audit report"),
+) -> None:
+    """Audit all archived eval runs for report completeness, diff validity, zero test edits, security & secret leaks."""
+    from patchcraft.eval.suite_audit import EvalSuiteAuditor
+
+    report = EvalSuiteAuditor().audit(eval_dir)
+    if as_json:
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        typer.echo(report.render_markdown())
+    if strict and not report.passed:
+        raise typer.Exit(code=1)
+
+
 @app.command(name="eval-report")
 def eval_report(
     eval_dir: str = typer.Argument("docs/eval_runs", help="Directory containing archived PatchCraft benchmark runs"),

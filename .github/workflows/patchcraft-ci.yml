@@ -36,6 +36,7 @@ jobs:
           patchcraft doctor
           patchcraft tools-schema --format openai > /dev/null
           patchcraft eval-report docs/eval_runs --enforce-gate
+          patchcraft audit-evals docs/eval_runs --strict
 
       - name: Run PatchCraft unit, lifecycle, Tree-sitter, MCP JSON-RPC, and contract schema tests
         env:

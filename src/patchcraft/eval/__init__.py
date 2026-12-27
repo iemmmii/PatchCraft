@@ -22,6 +22,7 @@ from patchcraft.eval.replay_harness import (
     TrajectoryReplayVerifier,
     compute_patch_sha256,
 )
+from patchcraft.eval.suite_audit import EvalRunAuditItem, EvalSuiteAuditor, EvalSuiteAuditReport
 from patchcraft.eval.trajectory import (
     CacheBreakEvent,
     TrajectoryAnalyzer,
@@ -40,6 +41,9 @@ __all__ = [
     "EvalGateThresholds",
     "EvalLeaderboardAggregator",
     "EvalLeaderboardReport",
+    "EvalRunAuditItem",
+    "EvalSuiteAuditReport",
+    "EvalSuiteAuditor",
     "EvalTask",
     "HoldoutPatchVerifier",
     "PatchVerificationResult",
