@@ -33,6 +33,9 @@ from patchcraft.codebase import (
     is_treesitter_available,
 )
 from patchcraft.context import (
+    BudgetSnapshot,
+    ContextBudgetConfig,
+    ContextBudgetMonitor,
     ExternalizerConfig,
     HierarchicalContextConfig,
     HierarchicalContextManager,
@@ -128,6 +131,7 @@ __all__ = [
     "AttachableDockerEnvironment",
     "BestOfNResult",
     "BestOfNSolver",
+    "BudgetSnapshot",
     "CandidateOutcome",
     "CandidateStrategy",
     "CheckpointState",
@@ -136,6 +140,8 @@ __all__ = [
     "CommandPolicyGuard",
     "CommandType",
     "CompositeEventSink",
+    "ContextBudgetConfig",
+    "ContextBudgetMonitor",
     "DEFAULT_ABLATION_PROFILES",
     "DiagnosticIssue",
     "DoomLoopAlert",

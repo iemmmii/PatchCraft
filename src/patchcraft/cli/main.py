@@ -359,6 +359,73 @@ def inspect_trajectory(
         typer.echo(report.render_markdown())
 
 
+@app.command(name="stats")
+def run_stats(
+    artifact: str = typer.Argument(..., help="Path to a PatchCraft CheckpointState (.json) or JsonlEventSink (.jsonl) file"),
+    context_window: int = typer.Option(128_000, "--context-window", help="Model context window size for fill-ratio stats"),
+    as_json: bool = typer.Option(False, "--json", help="Emit structured JSON summary"),
+) -> None:
+    """Summarize step, token, KV-Cache hit %, estimated USD cache savings, and context pressure for a run."""
+    import json
+    from pathlib import Path
+
+    from patchcraft.context.budget_monitor import ContextBudgetConfig, ContextBudgetMonitor
+    from patchcraft.eval import TrajectoryAnalyzer
+
+    src = Path(artifact)
+    if not src.is_file():
+        typer.echo(f"Artifact not found: {artifact}", err=True)
+        raise typer.Exit(code=2)
+
+    traj = TrajectoryAnalyzer().analyze_file(src)
+    last_prompt = 0
+    if src.suffix.lower() == ".json":
+        try:
+            raw = json.loads(src.read_text(encoding="utf-8"))
+            bm_state = (raw.get("context_state") or {}).get("budget_monitor") or {}
+            last_prompt = int(bm_state.get("last_prompt_tokens") or 0)
+        except Exception:
+            last_prompt = 0
+
+    mon = ContextBudgetMonitor(ContextBudgetConfig(context_window_tokens=context_window))
+    mon.last_prompt_tokens = last_prompt
+    snap = mon.snapshot(
+        step=traj.total_steps,
+        step_limit=0,
+        cost_usd=traj.cost_usd,
+        cost_limit=0.0,
+        total_prompt_tokens=traj.prompt_tokens,
+        total_cached_tokens=traj.cached_tokens,
+        total_completion_tokens=traj.completion_tokens,
+    )
+    # DeepSeek cache discount: $0.28/1M uncached vs $0.028/1M cached -> $0.252/1M saved
+    est_cache_savings_usd = round((traj.cached_tokens / 1_000_000.0) * (0.28 - 0.028), 6)
+    summary = {
+        "task_id": traj.task_id,
+        "status": traj.status,
+        "steps": traj.total_steps,
+        "cost_usd": round(traj.cost_usd, 6),
+        "estimated_cache_savings_usd": est_cache_savings_usd,
+        "prompt_tokens": traj.prompt_tokens,
+        "cached_tokens": traj.cached_tokens,
+        "completion_tokens": traj.completion_tokens,
+        "kv_cache_hit_pct": snap.kv_cache_hit_pct,
+        "kv_cache_breaks": len(traj.cache_breaks),
+        "doom_loop_triggers": traj.doom_loop_triggers,
+        "last_prompt_tokens": snap.last_prompt_tokens,
+        "window_fill_pct": snap.window_fill_pct,
+        "pressure_level": snap.pressure_level,
+    }
+    if as_json:
+        typer.echo(json.dumps(summary, indent=2))
+    else:
+        typer.echo(mon.format_status_report(snap))
+        typer.echo(
+            f"  Task / Status  : {traj.task_id} ({traj.status})\n"
+            f"  Cache Savings  : ${est_cache_savings_usd:.6f} | Cache Breaks: {len(traj.cache_breaks)} | Doom Loops: {traj.doom_loop_triggers}"
+        )
+
+
 @app.command(name="mcp-server")
 def mcp_server(
     repo: str = typer.Option(".", "--repo", "-r", help="Repository root directory to expose via MCP JSON-RPC 2.0"),

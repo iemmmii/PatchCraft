@@ -18,6 +18,7 @@ from patchcraft.checkpoint.store import CheckpointStore
 from patchcraft.codebase.repo_map import RepoMapConfig, RepoMapGenerator
 from patchcraft.codebase.search import CodebaseSearchIndex
 from patchcraft.codebase.test_selector import AffectedTestSelector
+from patchcraft.context.budget_monitor import BudgetSnapshot, ContextBudgetConfig, ContextBudgetMonitor
 from patchcraft.context.externalizer import (
     ExternalizerConfig,
     OutputExternalizer,
@@ -63,6 +64,8 @@ class PatchCraftAgentConfig(AgentConfig):
     # Stage 1 M2: Context Engineering ablation switches
     enable_output_externalization: bool = True
     externalizer: ExternalizerConfig = Field(default_factory=ExternalizerConfig)
+    enable_budget_advisory: bool = True
+    budget_monitor: ContextBudgetConfig = Field(default_factory=ContextBudgetConfig)
 
     # Stage 1 M3: Reliability & Codebase awareness ablation switches
     enable_doom_loop_detection: bool = True
@@ -136,6 +139,7 @@ class PatchCraftAgent(DefaultAgent):
         self.checkpoint_store: CheckpointStore | None = checkpoint_store
         self.policy_guard: CommandPolicyGuard = policy_guard or CommandPolicyGuard(self.config.policy)
         self.output_externalizer = OutputExternalizer(self.config.externalizer)
+        self.budget_monitor = ContextBudgetMonitor(self.config.budget_monitor)
         self.doom_loop_detector = DoomLoopDetector(self.config.doom_loop)
         self.repo_map_generator = RepoMapGenerator(self.config.repo_map)
         self.tool_registry: ToolSearchRegistry | None = tool_registry
@@ -220,7 +224,8 @@ class PatchCraftAgent(DefaultAgent):
         context_state: dict[str, Any] = {}
         export_ctx = getattr(self.context, "export_state", None)
         if callable(export_ctx):
-            context_state = export_ctx()
+            context_state = dict(export_ctx())
+        context_state["budget_monitor"] = self.budget_monitor.export_state()
         return CheckpointState(
             task_id=self.task_id,
             checkpoint_id=checkpoint_id,
@@ -264,6 +269,18 @@ class PatchCraftAgent(DefaultAgent):
         )
         return state
 
+    def get_budget_snapshot(self) -> BudgetSnapshot:
+        """Compute current step, cost, context-window, and KV-Cache efficiency telemetry."""
+        return self.budget_monitor.snapshot(
+            step=self.n_calls,
+            step_limit=int(self.config.step_limit or 0),
+            cost_usd=float(self.cost),
+            cost_limit=float(self.config.cost_limit or 0.0),
+            total_prompt_tokens=self.metrics.prompt_tokens,
+            total_cached_tokens=self.metrics.cached_tokens,
+            total_completion_tokens=self.metrics.completion_tokens,
+        )
+
     def _update_token_metrics(self, message: dict[str, Any]) -> None:
         self.metrics.cost_usd = float(self.cost)
         response = message.get("extra", {}).get("response")
@@ -274,9 +291,8 @@ class PatchCraftAgent(DefaultAgent):
             return
         self.metrics.prompt_tokens += int(usage.get("prompt_tokens") or 0)
         self.metrics.completion_tokens += int(usage.get("completion_tokens") or 0)
-        prompt_details = usage.get("prompt_tokens_details") or {}
-        if isinstance(prompt_details, dict):
-            self.metrics.cached_tokens += int(prompt_details.get("cached_tokens") or 0)
+        self.metrics.cached_tokens += ContextBudgetMonitor.extract_cached_tokens(usage)
+        self.budget_monitor.record_turn(usage, step=self.n_calls, cost_usd=float(self.cost))
 
     def _post_process_tool_output(self, command: str, result: dict[str, Any]) -> dict[str, Any]:
         """Apply Stage 1 output externalization and Doom Loop detection on raw tool results."""
@@ -764,6 +780,21 @@ class PatchCraftAgent(DefaultAgent):
                 outputs.append(todo_out)
                 continue
 
+            if vcmd == "patchcraft-status":
+                snap = self.get_budget_snapshot()
+                self.emit_event(
+                    EventType.TOOL_CALL,
+                    {"tool_name": "budget_status", "pressure": snap.pressure_level, "kv_cache_hit_pct": snap.kv_cache_hit_pct},
+                )
+                outputs.append(
+                    {
+                        "output": self.budget_monitor.format_status_report(snap),
+                        "returncode": 0,
+                        "exception_info": "",
+                    }
+                )
+                continue
+
             # Stage 1 M4: Intercept StructuredFileEditor virtual commands (patchcraft-view / edit / apply-batch / diff / rollback)
             if self.file_editor is not None and (
                 vcmd == "patchcraft-diff"
@@ -925,6 +956,13 @@ class PatchCraftAgent(DefaultAgent):
                 },
             )
             outputs.append(processed_result)
+
+        if self.config.enable_budget_advisory and outputs:
+            advisory = self.budget_monitor.maybe_render_advisory(self.get_budget_snapshot())
+            if advisory:
+                tail = dict(outputs[-1])
+                tail["output"] = f"{tail.get('output', '')}\n\n{advisory}".lstrip()
+                outputs[-1] = tail
 
         return self.add_messages(*self.model.format_observation_messages(message, outputs, self.get_template_vars()))
 
@@ -1110,6 +1148,8 @@ class PatchCraftAgent(DefaultAgent):
         restore_ctx = getattr(self.context, "restore_state", None)
         if callable(restore_ctx) and state.context_state:
             restore_ctx(state.context_state)
+        if isinstance(state.context_state, dict) and "budget_monitor" in state.context_state:
+            self.budget_monitor.restore_state(state.context_state.get("budget_monitor"))
         self.metrics = state.metrics.model_copy(deep=True)
 
         self.emit_event(
