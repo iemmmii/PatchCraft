@@ -15,6 +15,12 @@ from patchcraft.eval.leaderboard import (
     EvalLeaderboardReport,
 )
 from patchcraft.eval.pr_summary import ChangedFileSummary, PrReportGenerator, PrSummaryReport
+from patchcraft.eval.replay_harness import (
+    RecordedTrajectoryModel,
+    ReplayReport,
+    TrajectoryReplayVerifier,
+    compute_patch_sha256,
+)
 from patchcraft.eval.trajectory import (
     CacheBreakEvent,
     TrajectoryAnalyzer,
@@ -39,10 +45,14 @@ __all__ = [
     "PrReportGenerator",
     "PrSummaryReport",
     "ProfileEvalSummary",
+    "RecordedTrajectoryModel",
+    "ReplayReport",
     "TaskEvalResult",
     "TrajectoryAnalyzer",
+    "TrajectoryReplayVerifier",
     "TrajectoryReport",
     "TurnProfile",
+    "compute_patch_sha256",
     "parse_diff_stats",
     "render_ablation_markdown",
     "summarize_profile",

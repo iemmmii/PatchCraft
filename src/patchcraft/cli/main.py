@@ -389,6 +389,28 @@ def pr_summary(
     typer.echo(report.render_markdown())
 
 
+@app.command(name="replay")
+def replay_trajectory(
+    checkpoint_file: str = typer.Argument(..., help="Path to a recorded PatchCraft CheckpointState (.json) file"),
+    repo: str = typer.Option(".", "--repo", "-r", help="Target Git repository to replay against in an isolated worktree"),
+    assert_patch: str | None = typer.Option(None, "--assert-patch", help="Optional golden unified diff file to verify SHA-256 parity"),
+    as_json: bool = typer.Option(False, "--json", help="Emit structured JSON replay report"),
+) -> None:
+    """Deterministically replay a recorded agent trajectory against an isolated Git worktree with $0 API cost."""
+    from pathlib import Path
+
+    from patchcraft.eval.replay_harness import TrajectoryReplayVerifier
+
+    expected = Path(assert_patch).read_text(encoding="utf-8") if assert_patch else None
+    report = TrajectoryReplayVerifier().replay_checkpoint(checkpoint_file, repo, expected_patch=expected)
+    if as_json:
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        typer.echo(report.format_text())
+    if not report.passed:
+        raise typer.Exit(code=1)
+
+
 @app.command(name="inspect")
 def inspect_trajectory(
     artifact: str = typer.Argument(..., help="Path to a PatchCraft JsonlEventSink (.jsonl) or CheckpointState (.json) file"),

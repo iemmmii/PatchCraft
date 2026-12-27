@@ -42,10 +42,29 @@ class SubmissionGuard:
         self.workspace_root = Path(workspace_root).resolve()
         self.config = config or SubmissionGuardConfig(enabled=True)
 
+    _IGNORED_PATH_PARTS = frozenset(
+        {
+            "__pycache__",
+            ".pytest_cache",
+            ".mypy_cache",
+            ".ruff_cache",
+            ".patchcraft_backups",
+            ".patchcraft_outputs",
+            "node_modules",
+        }
+    )
+
+    @classmethod
+    def _is_ignored_artifact(cls, norm_path: str) -> bool:
+        parts = [p for p in norm_path.rstrip("/").split("/") if p]
+        if any(p in cls._IGNORED_PATH_PARTS or p.startswith(".patchcraft_") for p in parts):
+            return True
+        return norm_path.endswith((".pyc", ".pyo", ".class"))
+
     def _detect_touched_files(self) -> list[str]:
         if (self.workspace_root / ".git").exists():
             res = subprocess.run(
-                ["git", "status", "--porcelain"],
+                ["git", "status", "--porcelain", "-uall"],
                 cwd=str(self.workspace_root),
                 capture_output=True,
                 text=True,
@@ -57,11 +76,11 @@ class SubmissionGuard:
                 files: list[str] = []
                 for line in res.stdout.splitlines():
                     if len(line) >= 4:
-                        rel = line[3:].strip()
+                        rel = line[3:].strip().strip('"')
                         if " -> " in rel:
-                            rel = rel.split(" -> ", 1)[1].strip()
+                            rel = rel.split(" -> ", 1)[1].strip().strip('"')
                         norm = rel.replace("\\", "/")
-                        if not norm.startswith((".patchcraft_", "__pycache__", ".pytest_cache")):
+                        if not self._is_ignored_artifact(norm):
                             files.append(norm)
                 return files
 
