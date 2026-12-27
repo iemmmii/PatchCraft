@@ -276,6 +276,51 @@ def dep_graph(
         typer.echo(report.render_markdown(top_n=top))
 
 
+@app.command(name="outline")
+def outline_file(
+    rel_path: str = typer.Argument(..., help="Relative source file path inside the repository"),
+    repo: str = typer.Option(".", "--repo", "-r", help="Repository root directory"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON outline summary"),
+) -> None:
+    """Print the compact Tree-sitter AST skeleton of a source file (saving 85%-95% lines vs full read)."""
+    from patchcraft.codebase.symbol_reader import SymbolContextReader
+
+    try:
+        summary = SymbolContextReader(repo).outline_file(rel_path)
+    except (ValueError, FileNotFoundError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if as_json:
+        typer.echo(summary.model_dump_json(indent=2))
+    else:
+        typer.echo(summary.format_text())
+
+
+@app.command(name="review-patch")
+def review_patch(
+    patch_file: str = typer.Argument(..., help="Path to a unified git diff patch file"),
+    repo: str | None = typer.Option(None, "--repo", "-r", help="Optional repository root for Tree-sitter AST symbol attribution"),
+    allow_test_edits: bool = typer.Option(False, "--allow-test-edits", help="Allow test file modifications without warning"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON review report"),
+) -> None:
+    """Run AST-aware pre-submission semantic & security self-review on a unified diff."""
+    from pathlib import Path
+
+    from patchcraft.guards.patch_reviewer import SemanticPatchReviewer
+
+    report = SemanticPatchReviewer().review_diff(
+        Path(patch_file).read_text(encoding="utf-8"),
+        repo_root=repo,
+        disallow_test_edits=not allow_test_edits,
+    )
+    if as_json:
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        typer.echo(report.format_text())
+    if report.verdict == "BLOCK":
+        raise typer.Exit(code=1)
+
+
 @app.command(name="read-symbol")
 def read_symbol(
     query: str = typer.Argument(..., help="Symbol name, Class.method, or rel/path.java::symbol to slice via Tree-sitter AST"),

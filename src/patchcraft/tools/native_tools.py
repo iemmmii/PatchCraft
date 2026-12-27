@@ -37,6 +37,27 @@ _BUILTIN_TOOL_SPECS: tuple[NativeToolSpec, ...] = (
         },
     ),
     NativeToolSpec(
+        name="outline_file",
+        description="Return ONLY the compact Tree-sitter AST skeleton (imports, classes, methods, line spans) of a workspace file, saving 85%-95% tokens vs reading the whole file.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "minLength": 1, "description": "Relative path of the source file inside the workspace."},
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="review_patch",
+        description="Run AST-aware pre-submission semantic & security self-review on the current git diff, checking swallowed exceptions, test weakening, churn, and affected tests.",
+        parameters={
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
         name="read_symbol",
         description="Slice ONLY the exact Tree-sitter AST span of a Python/Java/TypeScript/Go class, method, or function.",
         parameters={
@@ -304,6 +325,10 @@ class NativeToolSchemaRegistry:
         self.validate_call(tool_name, arguments)
         if tool_name == "bash":
             return {"tool_name": "bash", "command": arguments["command"]}
+        if tool_name == "outline_file":
+            return {"tool_name": "bash", "command": f"patchcraft-outline {arguments['path']}"}
+        if tool_name == "review_patch":
+            return {"tool_name": "bash", "command": "patchcraft-review"}
         if tool_name == "read_symbol":
             out: dict[str, Any] = {"tool_name": "bash", "command": f"patchcraft-read-symbol {arguments['query']}"}
             if "max_matches" in arguments:

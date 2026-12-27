@@ -692,6 +692,63 @@ class PatchCraftAgent(DefaultAgent):
                 outputs.append({"output": sel.format_text(), "returncode": 0, "exception_info": ""})
                 continue
 
+            if self.workspace_root is not None and vcmd.startswith("patchcraft-outline "):
+                from patchcraft.codebase.symbol_reader import SymbolContextReader
+
+                rel_target = vcmd.removeprefix("patchcraft-outline ").strip().strip("'\"")
+                try:
+                    outline_summary = SymbolContextReader(self.workspace_root).outline_file(rel_target)
+                    self.emit_event(
+                        EventType.TOOL_CALL,
+                        {
+                            "tool_name": "outline_file",
+                            "path": outline_summary.rel_path,
+                            "symbols": len(outline_summary.symbols),
+                            "reduction_pct": outline_summary.reduction_pct,
+                        },
+                    )
+                    outputs.append({"output": outline_summary.format_text(), "returncode": 0, "exception_info": ""})
+                except (ValueError, FileNotFoundError) as exc:
+                    outputs.append({"output": f"[OUTLINE FILE ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
+                continue
+
+            if self.workspace_root is not None and vcmd == "patchcraft-review":
+                import subprocess as _sp
+
+                from patchcraft.guards.patch_reviewer import SemanticPatchReviewer
+
+                diff_proc = _sp.run(
+                    ["git", "diff"],
+                    cwd=str(self.workspace_root),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                review_rep = SemanticPatchReviewer().review_diff(
+                    diff_proc.stdout,
+                    repo_root=self.workspace_root,
+                    disallow_test_edits=self.config.submission_guard.disallow_test_edits,
+                )
+                self.emit_event(
+                    EventType.TOOL_CALL,
+                    {
+                        "tool_name": "review_patch",
+                        "verdict": review_rep.verdict,
+                        "score": review_rep.score,
+                        "findings": len(review_rep.findings),
+                    },
+                )
+                outputs.append(
+                    {
+                        "output": review_rep.format_text(),
+                        "returncode": 0 if review_rep.verdict != "BLOCK" else 1,
+                        "exception_info": "",
+                    }
+                )
+                continue
+
             if self.workspace_root is not None and vcmd.startswith("patchcraft-read-symbol "):
                 from patchcraft.codebase.symbol_reader import SymbolContextReader
 

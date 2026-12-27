@@ -17,6 +17,33 @@ _EXT_TO_LANG = {
 }
 
 
+class FileOutlineSummary(BaseModel):
+    rel_path: str
+    language: str
+    total_lines: int
+    imports_summary: list[str] = Field(default_factory=list)
+    symbols: list[dict[str, object]] = Field(default_factory=list)
+    rendered_lines: int = 0
+    reduction_pct: float = 0.0
+
+    def format_text(self) -> str:
+        header = (
+            f"=== AST OUTLINE: {self.rel_path} [{self.language}] "
+            f"({len(self.symbols)} symbols, {self.total_lines} lines, saved {self.reduction_pct:.1f}% vs full read) ==="
+        )
+        parts = [header]
+        if self.imports_summary:
+            parts.append("Imports/Package: " + " | ".join(self.imports_summary[:10]))
+        if not self.symbols:
+            parts.append("(no top-level classes/functions detected)")
+        else:
+            for sym in self.symbols:
+                span = f"L{sym['start_line']}-L{sym['end_line']}" if sym.get("end_line") else f"L{sym['start_line']}"
+                indent = "  " if sym.get("parent") else ""
+                parts.append(f"{indent}{span} [{sym['kind']}] {sym['signature']}")
+        return "\n".join(parts)
+
+
 class SymbolSlice(BaseModel):
     rel_path: str
     qualified_name: str
@@ -210,6 +237,54 @@ class SymbolContextReader:
 
         matches.sort(key=lambda item: (item[0], item[1].end_line - item[1].start_line, item[1].rel_path))
         return [m[1] for m in matches[:max_matches]]
+
+    def outline_file(self, rel_path: str) -> FileOutlineSummary:
+        """Return a compact Tree-sitter AST skeleton of a single workspace file (85%-95% smaller than full file)."""
+        clean = rel_path.strip().strip("'\"").replace("\\", "/")
+        if not clean or clean.startswith("/") or ".." in Path(clean).parts:
+            raise ValueError(f"Refused path outside workspace: {rel_path}")
+        target = (self.workspace_root / clean).resolve()
+        try:
+            target.relative_to(self.workspace_root)
+        except ValueError as exc:
+            raise ValueError(f"Refused path outside workspace: {rel_path}") from exc
+        if not target.is_file():
+            raise FileNotFoundError(f"Workspace file not found: {rel_path}")
+
+        lang = _EXT_TO_LANG.get(target.suffix.lower())
+        if not lang:
+            raise ValueError(f"Unsupported language for AST outline: '{target.suffix}' ({rel_path})")
+
+        source = target.read_text(encoding="utf-8", errors="replace")
+        lines = source.splitlines()
+        total_lines = max(1, len(lines))
+        rel = target.relative_to(self.workspace_root).as_posix()
+        imports = self._extract_imports_summary(lines, lang)
+        outline = self._extract_outline(rel, source, lang)
+        syms: list[dict[str, object]] = []
+        if outline is not None:
+            for sym in sorted(outline.symbols, key=lambda s: s.line):
+                syms.append(
+                    {
+                        "name": sym.name,
+                        "parent": sym.parent,
+                        "kind": sym.kind,
+                        "signature": sym.signature,
+                        "start_line": sym.line,
+                        "end_line": sym.end_line,
+                    }
+                )
+        rendered_lines = 2 + (1 if imports else 0) + max(1, len(syms))
+        reduction = round(max(0.0, (1.0 - rendered_lines / total_lines) * 100.0), 1)
+        return FileOutlineSummary(
+            rel_path=rel,
+            language=lang,
+            total_lines=total_lines,
+            imports_summary=imports,
+            symbols=syms,
+            rendered_lines=rendered_lines,
+            reduction_pct=reduction,
+        )
 
     @staticmethod
     def format_slices(slices: list[SymbolSlice], query: str) -> str:
