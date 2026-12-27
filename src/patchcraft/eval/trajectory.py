@@ -329,7 +329,7 @@ class TrajectoryAnalyzer:
     def analyze_file(self, path: Path | str) -> TrajectoryReport:
         p = Path(path)
         raw = p.read_text(encoding="utf-8")
-        if p.suffix.lower() == ".jsonl":
+        if p.suffix.lower() in (".jsonl", ".ndjson"):
             events = [AgentEvent.model_validate_json(line) for line in raw.splitlines() if line.strip()]
             return self.analyze_event_log(events)
 

@@ -233,6 +233,25 @@ def export_swebench(
     typer.echo(f"Exported {len(predictions)} SWE-bench prediction(s) -> {out}")
 
 
+@app.command(name="diff-runs")
+def diff_runs(
+    baseline: str = typer.Argument(..., help="Baseline eval results.json, directory, checkpoint .json, or event log .jsonl/.ndjson"),
+    candidate: str = typer.Argument(..., help="Candidate eval results.json, directory, checkpoint .json, or event log .jsonl/.ndjson"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON diff report instead of Markdown table"),
+    fail_on_regression: bool = typer.Option(False, "--fail-on-regression", help="Exit 1 when candidate verdict is REGRESSED"),
+) -> None:
+    """Compare two PatchCraft benchmark runs or trajectories side-by-side (steps, cost, KV-Cache, churn)."""
+    from patchcraft.eval.comparator import RunComparator
+
+    report = RunComparator().compare(baseline, candidate)
+    if as_json:
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        typer.echo(report.render_markdown())
+    if fail_on_regression and report.verdict == "REGRESSED":
+        raise typer.Exit(code=1)
+
+
 @app.command(name="eval-report")
 def eval_report(
     eval_dir: str = typer.Argument("docs/eval_runs", help="Directory containing archived PatchCraft benchmark runs"),

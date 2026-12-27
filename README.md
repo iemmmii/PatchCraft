@@ -18,7 +18,7 @@ It is designed as **Project 1 (Python Agent Execution Kernel)** of a dual-projec
 | **Codebase Awareness & Guardrails** | `codebase/repo_map.py`, `codebase/treesitter_extractor.py`, `guards/doom_loop.py` | Aider-inspired PageRank structural `<repo_map>` powered by real **Tree-sitter AST** (**Python, Java, TypeScript/TSX**) + **Go** extractor with graceful fallback & Issue-mention boost; `DoomLoopDetector` catching repeated commands, `A-B-A-B` oscillations, and normalized error loops. |
 | **Subagent & Real MCP JSON-RPC 2.0** | `subagent/explorer.py`, `mcp/tool_search.py`, `mcp/jsonrpc_client.py`, `mcp/stdio_server.py` | Read-only isolated exploration subagents (sync & parallel); real **JSON-RPC 2.0 MCP Client & Server** (`StdioMcpClient` / `HttpMcpClient` / `PatchCraftMcpServer`) + BM25 `ToolSearchRegistry` progressive schema disclosure wired directly into `PatchCraftAgent`. |
 | **Safe Editing, Semantic Self-Review & Diagnostics** | `tools/editor.py`, `guards/patch_reviewer.py`, `guards/patch_security.py`, `codebase/symbol_reader.py` | Unique-match `str_replace`, safe `create_file`, pure-Python atomic multi-file `apply_unified_diff`, atomic `apply_batch`, compact Tree-sitter `outline_file` (85%–95% line reduction), AST-aware pre-submission `SemanticPatchReviewer` (`patchcraft-review` / `patchcraft review-patch` catching swallowed exceptions, test weakening, churn & security sinks), diff-only `PatchSecurityScanner`, and zero-latency multi-language syntax diagnostics. |
-| **Ablation, Holdout Verifier, Model Router, Replay & Eval Gate** | `eval/runner.py`, `eval/verifier.py`, `eval/replay_harness.py`, `agents/best_of_n.py`, `agents/model_router.py`, `eval/leaderboard.py` | Built-in `v0_baseline -> v3_full` ablation runner, SWE-bench-style `HoldoutPatchVerifier`, deterministic `$0` offline `TrajectoryReplayVerifier` (`patchcraft replay` CLI with SHA-256 patch parity), parallel Test-Time Scaling `BestOfNSolver`, dual-tier `CostAwareModelRouter`, and `EvalLeaderboardAggregator` (`patchcraft eval-report --enforce-gate`, **11/11 PASS**). |
+| **Ablation, Holdout Verifier, Model Router, Replay, Comparator & Eval Gate** | `eval/runner.py`, `eval/verifier.py`, `eval/replay_harness.py`, `eval/comparator.py`, `agents/plan_manager.py`, `agents/best_of_n.py`, `agents/model_router.py`, `eval/leaderboard.py` | Built-in `v0_baseline -> v3_full` ablation runner, SWE-bench-style `HoldoutPatchVerifier`, deterministic `$0` offline `TrajectoryReplayVerifier` (`patchcraft replay` CLI with SHA-256 patch parity), A/B `RunComparator` (`patchcraft diff-runs` CLI) + direct CraftRuntime NDJSON interop, KV-Cache-safe `PatchPlanManager` (`patchcraft-plan` / `manage_plan` with scope-drift verification), parallel Test-Time Scaling `BestOfNSolver`, dual-tier `CostAwareModelRouter`, and `EvalLeaderboardAggregator` (`patchcraft eval-report --enforce-gate`, **12/12 PASS**). |
 
 ---
 
@@ -30,25 +30,25 @@ PatchCraft/
 ├── src/
 │   ├── minisweagent/               # Upstream mini-swe-agent v3.1.0 (pure Baseline v0)
 │   └── patchcraft/                 # PatchCraft engineering engine
-│       ├── agents/                 # PatchCraftAgent (cloud hooks + ablation switches), CostAwareModelRouter & parallel BestOfNSolver
+│       ├── agents/                 # PatchCraftAgent, PatchPlanManager (`patchcraft-plan` / scope-drift check), CostAwareModelRouter & parallel BestOfNSolver
 │       ├── checkpoint/             # Atomic CheckpointStore
-│       ├── cli/                    # `patchcraft` Typer CLI (repomap, dep-graph, grep, outline, read-symbol, select-tests, parse-errors, review-patch, scan-patch, pr-summary, tools-schema, export-swebench, eval-report, replay, inspect, stats, doctor, verify-patch, worker, mcp-server)
+│       ├── cli/                    # `patchcraft` Typer CLI (repomap, dep-graph, grep, outline, read-symbol, select-tests, parse-errors, review-patch, scan-patch, pr-summary, tools-schema, export-swebench, eval-report, diff-runs, replay, inspect, stats, doctor, verify-patch, worker, mcp-server)
 │       ├── codebase/               # Zero-cycle Tree-sitter Python/Java/TS + Go PageRank RepoMap, models.py, AstDependencyGraphAnalyzer (Tarjan SCC), symbol/ref search & AST-aware grep, SymbolContextReader (`outline_file` & `read_symbol`), FailureDiagnosticsParser, AST AffectedTestSelector & diagnostics
 │       ├── config/                 # DeepSeek YAML configuration
 │       ├── context/                # OutputExternalizer, HierarchicalContextManager & KV-Cache-safe ContextBudgetMonitor
 │       ├── contracts/              # Pydantic v2 models validated against contracts/*.schema.json
 │       ├── environments/           # AttachableDockerEnvironment, LocalWorkspaceEnvironment & GitWorktreeManager
-│       ├── eval/                   # AblationEvalRunner, HoldoutPatchVerifier, TrajectoryReplayVerifier ($0 deterministic replay), TrajectoryAnalyzer, PrReportGenerator & live DeepSeek benches
+│       ├── eval/                   # AblationEvalRunner, HoldoutPatchVerifier, TrajectoryReplayVerifier ($0 replay), RunComparator (`diff-runs`), TrajectoryAnalyzer (JSONL/NDJSON), PrReportGenerator & live DeepSeek benches
 │       ├── guards/                 # DoomLoopDetector, SubmissionGuard, SemanticPatchReviewer & diff-only PatchSecurityScanner
 │       ├── mcp/                    # Real JSON-RPC 2.0 Stdio/HTTP MCP Client, PatchCraftMcpServer & ToolSearchRegistry
 │       ├── memory/                 # BM25 cross-task EpisodicMemoryStore & trajectory lesson distillation
 │       ├── policy/                 # Hardened CommandPolicyGuard v2 (quote-evasion, cloud IMDS & script secret-exfil defense) & ApprovalRequired
 │       ├── sinks/                  # EventSink, JsonlEventSink & RedisStreamEventSink
 │       ├── subagent/               # Read-only ExplorationSubagentRunner
-│       ├── tools/                  # StructuredFileEditor (unique match + create_file + atomic apply_unified_diff + apply_batch + rollback), NativeToolSchemaRegistry (Draft 2020-12 OpenAI tools incl. outline_file, review_patch, grep_code, create_file & apply_patch) & pure-Git WorkspaceSnapshotManager
+│       ├── tools/                  # StructuredFileEditor (unique match + create_file + atomic apply_unified_diff + apply_batch + rollback), NativeToolSchemaRegistry (Draft 2020-12 OpenAI tools incl. manage_plan, outline_file, review_patch, grep_code, create_file & apply_patch) & pure-Git WorkspaceSnapshotManager
 │       └── worker/                 # Stateless dual-tier PatchCraftRedisWorker (primary + fast model routing, heartbeat/cancel & DLQ/XAUTOCLAIM)
 ├── Dockerfile                      # Production Python 3.12-slim distributed worker image
-└── tests/patchcraft/               # 97 deterministic unit & integration tests (dual-shell verified under real GNU Bash + Windows fallback shell)
+└── tests/patchcraft/               # 100 deterministic unit & integration tests (dual-shell verified under real GNU Bash + Windows fallback shell)
 ```
 
 ---
@@ -125,7 +125,8 @@ Reproduce anytime via:
 | **Native OpenAI Function Calling** (`deepseek_native_tools/`) | `deepseek-chat` + `NativeToolSchemaRegistry` (Draft 2020-12 `tools=[...]` -> `read_symbol` / `edit_file` / `select_affected_tests`) | `9.460s` | **PASS** (0 test edits, 6-line minimal diff) | **`89.5%` KV-Cache hit**, zero shell-command syntax prompting — dispatched strictly via validated native JSON `tool_calls` |
 | **AST-Aware `patchcraft-grep` + `CostAwareModelRouter`** (`deepseek_router_grep/`) | `deepseek-chat` + `patchcraft-grep` (error-code -> Tree-sitter symbol) + `CostAwareModelRouter(mode="adaptive_turn")` | `11.718s` | **PASS** (hidden fence-token holdout, 0 test edits, `CLEAN` security) | **`85.4%` KV-Cache hit (`0` Cache Breaks)**, `fast_turns=3` (discovery/nav) -> auto `error_or_guard_escalation` to `primary_turns=8`, 6-line minimal diff |
 | **`create_file` + Atomic `apply_patch` + `ContextBudgetMonitor`** (`deepseek_patch_and_create/`) | `deepseek-chat` + `patchcraft-create-file` + atomic `patchcraft-apply-patch` + `patchcraft-status` | `16.160s` | **PASS** (hidden decimal rounding holdout, 0 test edits, `CLEAN` security) | **`88.3%` KV-Cache hit (`0` Cache Breaks)**, `23`-line multi-file diff (`billing/rounding.py` + `billing/invoice.py`) |
-| **AST `outline_file` + `SemanticPatchReviewer` + `$0` Replay** (`deepseek_outline_review/`) | `deepseek-chat` + `patchcraft-outline` + `patchcraft-read-symbol` + `patchcraft-review` + offline `TrajectoryReplayVerifier` | `9.432s` | **PASS** (hidden shipping tier holdout, 0 test edits, `CLEAN` security) | **`84.8%` KV-Cache hit (`0` Cache Breaks)**, `3`-line surgical diff in `7` steps, `$0.00` offline replay (`1.555s`) SHA-256 100% matched, **11/11 Eval CI Gate PASS (avg 81.8% KV-Cache)** |
+| **AST `outline_file` + `SemanticPatchReviewer` + `$0` Replay** (`deepseek_outline_review/`) | `deepseek-chat` + `patchcraft-outline` + `patchcraft-read-symbol` + `patchcraft-review` + offline `TrajectoryReplayVerifier` | `9.432s` | **PASS** (hidden shipping tier holdout, 0 test edits, `CLEAN` security) | **`84.8%` KV-Cache hit (`0` Cache Breaks)**, `3`-line surgical diff in `7` steps, `$0.00` offline replay (`1.555s`) SHA-256 100% matched |
+| **Structured `patchcraft-plan` + Zero Scope Drift + `$0` Replay** (`deepseek_plan_mode/`) | `deepseek-chat` + `patchcraft-plan` (`set`/`check`) + atomic `patchcraft-apply-batch` + `patchcraft-review` + offline `TrajectoryReplayVerifier` | `13.772s` | **PASS** (hidden LRU+hit-rate holdout, 0 test edits, `CLEAN` security) | **`84.4%` KV-Cache hit (`0` Cache Breaks)**, `8`-line 2-file diff (`0` scope drift) in `8` steps, `$0.00` offline replay SHA-256 100% matched, **12/12 Eval CI Gate PASS (avg 82.0% KV-Cache)** |
 
 ---
 

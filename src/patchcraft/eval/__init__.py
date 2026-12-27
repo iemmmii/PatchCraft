@@ -8,6 +8,7 @@ from patchcraft.eval.runner import (
     render_ablation_markdown,
     summarize_profile,
 )
+from patchcraft.eval.comparator import RunComparator, RunComparisonReport, RunSnapshot
 from patchcraft.eval.leaderboard import (
     BenchmarkEntry,
     EvalGateThresholds,
@@ -47,6 +48,9 @@ __all__ = [
     "ProfileEvalSummary",
     "RecordedTrajectoryModel",
     "ReplayReport",
+    "RunComparator",
+    "RunComparisonReport",
+    "RunSnapshot",
     "TaskEvalResult",
     "TrajectoryAnalyzer",
     "TrajectoryReplayVerifier",
