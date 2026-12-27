@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+
+_HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 from patchcraft.codebase.diagnostics import (
     DiagnosticIssue,
@@ -371,6 +374,224 @@ class StructuredFileEditor:
             )
 
         msg = f"Committed atomic batch edit across {len(rel_files)} file(s): {', '.join(rel_files)}."
+        if all_diags:
+            msg = f"{msg}\n{format_diagnostics(all_diags)}"
+        return BatchEditResult(
+            ok=True,
+            applied_files=rel_files,
+            backup_ids=backup_ids,
+            rolled_back=False,
+            diagnostics=all_diags,
+            message=msg,
+        )
+
+    def apply_unified_diff(
+        self,
+        diff_text: str,
+        *,
+        fail_on_syntax_error: bool = True,
+    ) -> BatchEditResult:
+        """Atomically apply a standard multi-file unified diff inside workspace with syntax rollback.
+
+        Pure-Python implementation (zero external `patch` binary dependency):
+        1. Validates every target path stays inside `workspace_root` (blocks `../` and absolute escapes).
+        2. Applies every hunk in memory first with exact line verification (zero disk writes on mismatch).
+        3. Persists pre-apply backups, writes updated/new files, runs Tree-sitter/AST diagnostics, and
+           atomically restores/removes all touched files if syntax checks fail.
+        """
+        if not diff_text or not diff_text.strip():
+            return BatchEditResult(ok=False, applied_files=[], backup_ids={}, message="Empty unified diff.")
+
+        raw_lines = diff_text.splitlines()
+        file_patches: list[tuple[str, bool, list[tuple[int, list[str]]]]] = []
+        i = 0
+        n = len(raw_lines)
+        while i < n:
+            line = raw_lines[i]
+            if line.startswith("--- "):
+                old_hdr = line[4:].strip().split("\t", 1)[0]
+                if i + 1 >= n or not raw_lines[i + 1].startswith("+++ "):
+                    return BatchEditResult(
+                        ok=False, applied_files=[], backup_ids={}, message=f"Malformed diff: missing '+++ ' after '{line}'"
+                    )
+                new_hdr = raw_lines[i + 1][4:].strip().split("\t", 1)[0]
+                is_new_file = old_hdr == "/dev/null"
+                if new_hdr == "/dev/null":
+                    return BatchEditResult(
+                        ok=False, applied_files=[], backup_ids={}, message="File deletion via apply_unified_diff is not permitted."
+                    )
+                rel_path = new_hdr[2:] if new_hdr.startswith("b/") else new_hdr
+                i += 2
+                hunks: list[tuple[int, list[str]]] = []
+                while i < n and not raw_lines[i].startswith(("diff --git ", "--- ")):
+                    hm = _HUNK_HEADER_RE.match(raw_lines[i])
+                    if hm:
+                        old_start = int(hm.group(1))
+                        i += 1
+                        hunk_body: list[str] = []
+                        while i < n and not raw_lines[i].startswith(("@@ ", "diff --git ", "--- ")):
+                            if raw_lines[i].startswith("\\ No newline at end of file"):
+                                i += 1
+                                continue
+                            hunk_body.append(raw_lines[i])
+                            i += 1
+                        hunks.append((old_start, hunk_body))
+                    else:
+                        i += 1
+                if not hunks:
+                    return BatchEditResult(
+                        ok=False, applied_files=[], backup_ids={}, message=f"No hunks found for '{rel_path}'."
+                    )
+                file_patches.append((rel_path, is_new_file, hunks))
+            else:
+                i += 1
+
+        if not file_patches:
+            return BatchEditResult(
+                ok=False, applied_files=[], backup_ids={}, message="No valid unified diff file headers ('--- '/'+++ ') found."
+            )
+
+        staged_buffers: dict[Path, str] = {}
+        original_buffers: dict[Path, str | None] = {}
+        ordered_targets: list[Path] = []
+
+        # Phase 1: Validate paths & apply all hunks purely in memory
+        for rel_path, is_new_file, hunks in file_patches:
+            norm_rel = rel_path.replace("\\", "/")
+            if norm_rel.startswith("/") or ".." in Path(norm_rel).parts:
+                raise PermissionError(f"Path escapes workspace root: {rel_path}")
+            target = self._resolve_safe(norm_rel)
+            if is_new_file:
+                if target.exists() or target in staged_buffers:
+                    return BatchEditResult(
+                        ok=False, applied_files=[], backup_ids={}, message=f"Diff attempts to create existing file '{rel_path}'."
+                    )
+                src_lines: list[str] = []
+                original_buffers[target] = None
+            elif target in staged_buffers:
+                src_lines = staged_buffers[target].splitlines()
+            else:
+                if not target.is_file():
+                    return BatchEditResult(
+                        ok=False, applied_files=[], backup_ids={}, message=f"Patch target file not found: '{rel_path}'."
+                    )
+                orig_text = target.read_text(encoding="utf-8")
+                original_buffers[target] = orig_text
+                src_lines = orig_text.splitlines()
+
+            out_lines: list[str] = []
+            cursor = 0  # 0-based index into src_lines
+            for hunk_idx, (old_start, hunk_body) in enumerate(hunks, start=1):
+                expected_old = [ln[1:] for ln in hunk_body if ln.startswith((" ", "-")) or ln == ""]
+                target_idx = max(0, old_start - 1) if old_start > 0 else cursor
+
+                # Locate hunk at expected line or within small fuzzy window (+/- 20 lines)
+                matched_at: int | None = None
+                if not expected_old:
+                    matched_at = min(len(src_lines), target_idx)
+                else:
+                    candidates = [target_idx]
+                    for delta in range(1, 21):
+                        if target_idx - delta >= cursor:
+                            candidates.append(target_idx - delta)
+                        if target_idx + delta <= len(src_lines):
+                            candidates.append(target_idx + delta)
+                    for pos in candidates:
+                        if pos >= cursor and src_lines[pos : pos + len(expected_old)] == expected_old:
+                            matched_at = pos
+                            break
+                if matched_at is None:
+                    return BatchEditResult(
+                        ok=False,
+                        applied_files=[],
+                        backup_ids={},
+                        message=f"Hunk #{hunk_idx} failed to match in '{rel_path}' near line {old_start}. Zero files modified.",
+                    )
+
+                out_lines.extend(src_lines[cursor:matched_at])
+                pos_cur = matched_at
+                for hline in hunk_body:
+                    if hline == "":
+                        out_lines.append("")
+                        pos_cur += 1
+                    elif hline.startswith(" "):
+                        out_lines.append(hline[1:])
+                        pos_cur += 1
+                    elif hline.startswith("-"):
+                        pos_cur += 1
+                    elif hline.startswith("+"):
+                        out_lines.append(hline[1:])
+                    else:
+                        return BatchEditResult(
+                            ok=False,
+                            applied_files=[],
+                            backup_ids={},
+                            message=f"Invalid hunk line prefix in '{rel_path}': {hline[:40]}",
+                        )
+                cursor = pos_cur
+
+            out_lines.extend(src_lines[cursor:])
+            staged_buffers[target] = "\n".join(out_lines) + ("\n" if out_lines else "")
+            if target not in ordered_targets:
+                ordered_targets.append(target)
+
+        # Phase 2: Backup & write all files
+        self.backup_dir.mkdir(parents=True, exist_ok=True)
+        backup_ids: dict[str, str] = {}
+        for target in ordered_targets:
+            rel = str(target.relative_to(self.workspace_root)).replace("\\", "/")
+            backup_id = f"bak_{uuid.uuid4().hex[:10]}"
+            if original_buffers[target] is not None:
+                bpath: Path | None = self.backup_dir / f"{backup_id}_{target.name}"
+                shutil.copy2(target, bpath)
+            else:
+                bpath = None
+            self._backup_index[backup_id] = (target, bpath)
+            backup_ids[rel] = backup_id
+
+        def _restore_all() -> None:
+            for tgt, orig in original_buffers.items():
+                if orig is None:
+                    if tgt.is_file():
+                        tgt.unlink()
+                else:
+                    tgt.write_text(orig, encoding="utf-8")
+
+        try:
+            for target in ordered_targets:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(staged_buffers[target], encoding="utf-8")
+        except Exception as exc:
+            _restore_all()
+            return BatchEditResult(
+                ok=False,
+                applied_files=[],
+                backup_ids=backup_ids,
+                rolled_back=True,
+                message=f"Patch write error ({exc}); atomically rolled back all files.",
+            )
+
+        # Phase 3: Cross-file syntax diagnostics -> atomic rollback if broken
+        all_diags: list[DiagnosticIssue] = []
+        for target in ordered_targets:
+            all_diags.extend(self._run_diagnostics(target))
+
+        rel_files = [str(t.relative_to(self.workspace_root)).replace("\\", "/") for t in ordered_targets]
+        if fail_on_syntax_error and all_diags:
+            _restore_all()
+            return BatchEditResult(
+                ok=False,
+                applied_files=[],
+                backup_ids=backup_ids,
+                rolled_back=True,
+                diagnostics=all_diags,
+                message=(
+                    f"Unified diff ROLLED BACK across {len(rel_files)} file(s) ({', '.join(rel_files)}) "
+                    f"due to syntax diagnostics:\n{format_diagnostics(all_diags)}"
+                ),
+            )
+
+        msg = f"Applied unified diff atomically across {len(rel_files)} file(s): {', '.join(rel_files)}."
         if all_diags:
             msg = f"{msg}\n{format_diagnostics(all_diags)}"
         return BatchEditResult(

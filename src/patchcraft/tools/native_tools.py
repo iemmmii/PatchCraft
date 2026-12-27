@@ -162,6 +162,19 @@ _BUILTIN_TOOL_SPECS: tuple[NativeToolSpec, ...] = (
         },
     ),
     NativeToolSpec(
+        name="apply_patch",
+        description="Atomically apply a standard multi-file unified diff patch inside the workspace with pre-patch Git snapshot and Tree-sitter syntax rollback.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "diff": {"type": "string", "minLength": 1},
+                "fail_on_syntax_error": {"type": "boolean"},
+            },
+            "required": ["diff"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
         name="select_affected_tests",
         description="Use the Tree-sitter AST dependency graph to select minimal tests impacted by modified files.",
         parameters={
@@ -339,6 +352,15 @@ class NativeToolSchemaRegistry:
                 ensure_ascii=False,
             )
             return {"tool_name": "bash", "command": f"patchcraft-apply-batch {payload}"}
+        if tool_name == "apply_patch":
+            payload = json.dumps(
+                {
+                    "diff": arguments["diff"],
+                    "fail_on_syntax_error": arguments.get("fail_on_syntax_error", True),
+                },
+                ensure_ascii=False,
+            )
+            return {"tool_name": "bash", "command": f"patchcraft-apply-patch {payload}"}
         if tool_name == "select_affected_tests":
             files = arguments.get("changed_files") or []
             suffix = (" " + " ".join(files)) if files else ""

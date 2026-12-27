@@ -402,6 +402,21 @@ class PatchCraftAgent(DefaultAgent):
                         auto_snap_note = ""
                 batch_res = self.file_editor.apply_batch(edits, fail_on_syntax_error=fail_on_syntax)
                 return {"output": batch_res.message + (auto_snap_note if batch_res.ok else ""), "returncode": 0 if batch_res.ok else 1, "exception_info": ""}
+            if stripped_cmd.startswith("patchcraft-apply-patch "):
+                parsed = self._parse_json_cli_arg(stripped_cmd.removeprefix("patchcraft-apply-patch "))
+                diff_txt = parsed.get("diff", "") if isinstance(parsed, dict) else str(parsed)
+                fail_on_syntax = bool(parsed.get("fail_on_syntax_error", True)) if isinstance(parsed, dict) else True
+                auto_snap_note = ""
+                if self.snapshot_manager is not None and self.snapshot_manager.is_git_repo():
+                    try:
+                        self._batch_snapshot_seq += 1
+                        snap_label = f"auto_pre_batch_{self._batch_snapshot_seq}"
+                        snap = self.snapshot_manager.save(snap_label)
+                        auto_snap_note = f"\n[SNAPSHOT] Saved pre-patch rollback point '{snap.label}' (tree={snap.tree_oid[:12]})."
+                    except Exception:
+                        auto_snap_note = ""
+                patch_res = self.file_editor.apply_unified_diff(diff_txt, fail_on_syntax_error=fail_on_syntax)
+                return {"output": patch_res.message + (auto_snap_note if patch_res.ok else ""), "returncode": 0 if patch_res.ok else 1, "exception_info": ""}
             if stripped_cmd == "patchcraft-diff":
                 return {"output": self.file_editor.diff_summary(), "returncode": 0, "exception_info": ""}
             if stripped_cmd.startswith("patchcraft-rollback "):
@@ -758,6 +773,7 @@ class PatchCraftAgent(DefaultAgent):
                         "patchcraft-edit ",
                         "patchcraft-create-file ",
                         "patchcraft-apply-batch ",
+                        "patchcraft-apply-patch ",
                         "patchcraft-rollback ",
                     )
                 )

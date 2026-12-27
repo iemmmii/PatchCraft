@@ -50,8 +50,21 @@ class CommandPolicyGuard:
     """Evaluates shell commands against deny rules, approval rules, secret-exfiltration guards, and protected paths."""
 
     _BUILTIN_SECRET_EXFIL_PATTERNS: tuple[tuple[str, str], ...] = (
-        ("secret_file_read", r"\b(cat|head|tail|less|more|sed|awk|type|Get-Content)\b[^\n;|&]*(?:^|[\s/\\])(\.env|id_ed25519|id_rsa)\b"),
+        (
+            "secret_file_read",
+            r"\b(cat|head|tail|less|more|sed|awk|type|Get-Content|base64|xxd|strings|cp|mv)\b[^\n;|&]*(?:^|[\s/\\])(\.env|id_ed25519|id_rsa|\.aws/credentials)\b",
+        ),
         ("env_secret_dump", r"\b(printenv|env|set)\b[^\n]*?(API_KEY|SECRET|TOKEN|PASSWORD)"),
+        ("env_secret_echo", r"\b(echo|printf)\b[^\n]*?\$\{?[A-Za-z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD)[A-Za-z0-9_]*\}?"),
+        (
+            "script_secret_file_read",
+            r"\b(python3?|node|perl|ruby)\b[^\n]*?(?:open|Path|readFile|readFileSync|createReadStream)\s*\([^\n)]*?(?:\.env|id_rsa|id_ed25519|\.aws/credentials)",
+        ),
+        (
+            "script_env_secret_exfil",
+            r"\b(python3?|node|perl|ruby)\b[^\n]*?(?:(?:os\.environ|os\.getenv|process\.env)[^\n]*?(?:API_KEY|SECRET|TOKEN|PASSWORD)|(?:print|console\.log|json\.dumps|JSON\.stringify)\s*\([^\n)]*?(?:os\.environ|process\.env)\s*[\),])",
+        ),
+        ("cloud_imds_exfil", r"(?:169\.254\.169\.254|metadata\.google\.internal|169\.254\.170\.2)"),
         ("remote_pipe_exec", r"\b(curl|wget)\b[^\n]*\|\s*(ba)?sh\b"),
     )
 
@@ -69,9 +82,12 @@ class CommandPolicyGuard:
 
     @staticmethod
     def _normalize_command(command: str) -> str:
-        # Collapse shell line continuations (`\` + newline) and repeated spaces to prevent trivial bypasses
+        # Collapse shell line continuations (`\` + newline), trivial inline quote-splitting (`r'm'` -> `rm`),
+        # and repeated whitespace to block obfuscation bypasses while keeping normal shell syntax intact.
         joined = re.sub(r"\\\r?\n", " ", command)
-        return re.sub(r"[ \t]+", " ", joined).strip()
+        unsplit = re.sub(r"([A-Za-z0-9_])(['\"])([A-Za-z0-9_]+)\2", r"\1\3", joined)
+        unsplit = re.sub(r"(['\"])([A-Za-z0-9_]+)\1([A-Za-z0-9_])", r"\2\3", unsplit)
+        return re.sub(r"[ \t]+", " ", unsplit).strip()
 
     def evaluate(self, command: str) -> PolicyEvaluation:
         normalized = self._normalize_command(command)
