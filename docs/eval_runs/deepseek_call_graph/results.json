@@ -1,0 +1,136 @@
+{
+  "timestamp": "2026-12-28T01:09:31.616370+00:00",
+  "model": "deepseek/deepseek-chat",
+  "mode": "treesitter_call_graph_impact_repair",
+  "exit_status": "Submitted",
+  "wall_time_sec": 10.424,
+  "used_call_graph": true,
+  "saw_2hop_caller": true,
+  "used_review_approve": true,
+  "deterministic_replay": {
+    "source_task_id": "live_call_graph",
+    "expected_status": "Submitted",
+    "replayed_exit_status": "Submitted",
+    "status_matched": true,
+    "recorded_turns": 8,
+    "replayed_turns": 8,
+    "turns_aligned": true,
+    "replayed_patch_sha256": "57b5ed6c473b1142f445983c522ab598b8439203bf91510a4466e96c155c3aeb",
+    "expected_patch_sha256": "57b5ed6c473b1142f445983c522ab598b8439203bf91510a4466e96c155c3aeb",
+    "patch_matched": true,
+    "wall_time_sec": 1.193,
+    "api_cost_usd": 0.0,
+    "passed": true,
+    "error": ""
+  },
+  "security_scan_clean": true,
+  "trajectory_profile": {
+    "source_kind": "checkpoint",
+    "task_id": "live_call_graph",
+    "status": "COMPLETED",
+    "total_steps": 8,
+    "total_events": 0,
+    "seq_monotonic_ok": true,
+    "seq_anomalies": [],
+    "wall_duration_sec": 0.0,
+    "hitl_wait_sec": 0.0,
+    "prompt_tokens": 14790,
+    "cached_tokens": 12928,
+    "completion_tokens": 1066,
+    "overall_cache_hit_pct": 87.4,
+    "cost_usd": 0.001915368,
+    "externalized_count": 0,
+    "externalized_chars_saved": 0,
+    "compaction_count": 0,
+    "compaction_tokens_saved": 0,
+    "doom_loop_triggers": 0,
+    "failed_tool_calls": 0,
+    "todos_total": 0,
+    "todos_done": 0,
+    "event_counts": {},
+    "turns": [
+      {
+        "turn_index": 1,
+        "prompt_tokens": 708,
+        "cached_tokens": 512,
+        "completion_tokens": 78,
+        "cache_hit_pct": 72.3,
+        "command_preview": "patchcraft-call-graph {\"symbol\": \"compute_tax_cents\", \"direction\": \"callers\", \"d"
+      },
+      {
+        "turn_index": 2,
+        "prompt_tokens": 979,
+        "cached_tokens": 768,
+        "completion_tokens": 89,
+        "cache_hit_pct": 78.4,
+        "command_preview": "patchcraft-read-symbol compute_tax_cents"
+      },
+      {
+        "turn_index": 3,
+        "prompt_tokens": 1354,
+        "cached_tokens": 1152,
+        "completion_tokens": 110,
+        "cache_hit_pct": 85.1,
+        "command_preview": "patchcraft-read-symbol price_cart"
+      },
+      {
+        "turn_index": 4,
+        "prompt_tokens": 1766,
+        "cached_tokens": 1408,
+        "completion_tokens": 85,
+        "cache_hit_pct": 79.7,
+        "command_preview": "cd . && cat billing/rates.py; echo \"--- TESTS ---\"; cat tests/test_billing.py"
+      },
+      {
+        "turn_index": 5,
+        "prompt_tokens": 2124,
+        "cached_tokens": 1792,
+        "completion_tokens": 293,
+        "cache_hit_pct": 84.4,
+        "command_preview": "patchcraft-apply-batch {\"edits\": [{\"path\": \"billing/rates.py\", \"old_str\": \"TAX_R"
+      },
+      {
+        "turn_index": 6,
+        "prompt_tokens": 2517,
+        "cached_tokens": 2304,
+        "completion_tokens": 39,
+        "cache_hit_pct": 91.5,
+        "command_preview": "pytest -q"
+      },
+      {
+        "turn_index": 7,
+        "prompt_tokens": 2597,
+        "cached_tokens": 2432,
+        "completion_tokens": 38,
+        "cache_hit_pct": 93.6,
+        "command_preview": "patchcraft-review"
+      },
+      {
+        "turn_index": 8,
+        "prompt_tokens": 2745,
+        "cached_tokens": 2560,
+        "completion_tokens": 334,
+        "cache_hit_pct": 93.3,
+        "command_preview": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+      }
+    ],
+    "cache_breaks": [],
+    "warnings": []
+  },
+  "verification": {
+    "resolved": true,
+    "patch_applies_cleanly": true,
+    "touched_files": [
+      "billing/rates.py",
+      "billing/refund.py"
+    ],
+    "disallowed_test_edits": [],
+    "diff_added_lines": 3,
+    "diff_deleted_lines": 3,
+    "total_churn": 6,
+    "test_returncode": 0,
+    "test_output": "...                                                                      [100%]\n3 passed in 0.03s\n",
+    "error": ""
+  },
+  "model_patch": "diff --git a/billing/rates.py b/billing/rates.py\nindex 217e53f..bd08baa 100644\n--- a/billing/rates.py\n+++ b/billing/rates.py\n@@ -1,7 +1,7 @@\n from __future__ import annotations\n \n-TAX_RATES_BPS = {'US': 800, 'UK': 2000}\n+TAX_RATES_BPS = {'US': 800, 'UK': 2000, 'EU': 2000}\n \n def compute_tax_cents(subtotal_cents: int, region: str) -> int:\n     bps = TAX_RATES_BPS.get(region, 0)\n-    return int(subtotal_cents * bps / 10000)\n+    return (subtotal_cents * bps + 5000) // 10000\ndiff --git a/billing/refund.py b/billing/refund.py\nindex 0906e23..954d3c8 100644\n--- a/billing/refund.py\n+++ b/billing/refund.py\n@@ -5,5 +5,5 @@ from billing.rates import compute_tax_cents\n def calculate_refund_cents(subtotal_cents: int, region: str, *, include_tax: bool = True) -> int:\n     if not include_tax:\n         return subtotal_cents\n-    tax = compute_tax_cents(subtotal_cents, 'US')\n+    tax = compute_tax_cents(subtotal_cents, region)\n     return subtotal_cents + tax\n"
+}

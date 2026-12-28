@@ -16,6 +16,12 @@ from patchcraft.eval.leaderboard import (
     EvalLeaderboardReport,
 )
 from patchcraft.eval.pr_summary import ChangedFileSummary, PrReportGenerator, PrSummaryReport
+from patchcraft.eval.regression_gate import (
+    RegressionGatePolicy,
+    RegressionGateReport,
+    RegressionViolation,
+    TrajectoryRegressionGate,
+)
 from patchcraft.eval.replay_harness import (
     RecordedTrajectoryModel,
     ReplayReport,
@@ -51,12 +57,16 @@ __all__ = [
     "PrSummaryReport",
     "ProfileEvalSummary",
     "RecordedTrajectoryModel",
+    "RegressionGatePolicy",
+    "RegressionGateReport",
+    "RegressionViolation",
     "ReplayReport",
     "RunComparator",
     "RunComparisonReport",
     "RunSnapshot",
     "TaskEvalResult",
     "TrajectoryAnalyzer",
+    "TrajectoryRegressionGate",
     "TrajectoryReplayVerifier",
     "TrajectoryReport",
     "TurnProfile",

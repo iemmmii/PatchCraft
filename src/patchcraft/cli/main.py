@@ -555,6 +555,36 @@ def run_stats(
         )
 
 
+@app.command(name="check-regression")
+def check_regression_cmd(
+    baseline: str = typer.Argument(..., help="Baseline results.json, CheckpointState, or NDJSON event log"),
+    candidate: str = typer.Argument(..., help="Candidate results.json, CheckpointState, or NDJSON event log"),
+    max_step_delta: int = typer.Option(2, "--max-step-delta", help="Max allowed step increase"),
+    max_cost_pct: float = typer.Option(25.0, "--max-cost-pct", help="Max allowed percentage USD cost increase"),
+    max_cache_drop: float = typer.Option(5.0, "--max-cache-drop", help="Max allowed KV-Cache hit drop in percentage points"),
+    max_churn_delta: int | None = typer.Option(None, "--max-churn-delta", help="Optional max allowed diff churn increase"),
+    allow_cache_breaks: bool = typer.Option(False, "--allow-cache-breaks", help="Do not fail on candidate KV-Cache breaks"),
+    as_json: bool = typer.Option(False, "--json", help="Output raw JSON report"),
+) -> None:
+    """Enforce hard step, cost, KV-Cache, and security regression budgets between two runs."""
+    from patchcraft.eval import RegressionGatePolicy, TrajectoryRegressionGate
+
+    pol = RegressionGatePolicy(
+        max_step_delta=max_step_delta,
+        max_cost_delta_pct=max_cost_pct,
+        max_kv_cache_drop_pp=max_cache_drop,
+        max_churn_delta=max_churn_delta,
+        require_zero_cache_breaks=not allow_cache_breaks,
+    )
+    rep = TrajectoryRegressionGate(pol).evaluate(baseline, candidate)
+    if as_json:
+        typer.echo(rep.model_dump_json(indent=2))
+    else:
+        typer.echo(rep.render_markdown())
+    if not rep.passed:
+        raise typer.Exit(code=1)
+
+
 @app.command(name="call-graph")
 def call_graph_cmd(
     repo: str = typer.Argument(".", help="Repository root directory"),
