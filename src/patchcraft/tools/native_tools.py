@@ -231,6 +231,21 @@ _BUILTIN_TOOL_SPECS: tuple[NativeToolSpec, ...] = (
         },
     ),
     NativeToolSpec(
+        name="call_graph",
+        description="Trace multi-hop AST function/method callers and callees across repository files (Python/Java/TS/Go) to evaluate blast radius before refactoring.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "symbol": {"type": "string", "minLength": 1},
+                "direction": {"type": "string", "enum": ["both", "callers", "callees"]},
+                "depth": {"type": "integer", "minimum": 1, "maximum": 5},
+                "include_tests": {"type": "boolean"},
+            },
+            "required": ["symbol"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
         name="apply_patch",
         description="Atomically apply a standard multi-file unified diff patch inside the workspace with pre-patch Git snapshot and Tree-sitter syntax rollback.",
         parameters={
@@ -463,6 +478,17 @@ class NativeToolSchemaRegistry:
                 ensure_ascii=False,
             )
             return {"tool_name": "bash", "command": f"patchcraft-rename-symbol {payload}"}
+        if tool_name == "call_graph":
+            payload = json.dumps(
+                {
+                    "symbol": arguments["symbol"],
+                    "direction": arguments.get("direction", "both"),
+                    "depth": int(arguments.get("depth", 2)),
+                    "include_tests": bool(arguments.get("include_tests", False)),
+                },
+                ensure_ascii=False,
+            )
+            return {"tool_name": "bash", "command": f"patchcraft-call-graph {payload}"}
         if tool_name == "apply_patch":
             payload = json.dumps(
                 {

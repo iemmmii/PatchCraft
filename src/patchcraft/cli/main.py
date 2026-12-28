@@ -555,6 +555,32 @@ def run_stats(
         )
 
 
+@app.command(name="call-graph")
+def call_graph_cmd(
+    repo: str = typer.Argument(".", help="Repository root directory"),
+    symbol: str = typer.Argument(..., help="Target function or method name (short or Class.method)"),
+    direction: str = typer.Option("both", "--direction", "-d", help="Trace direction: both | callers | callees"),
+    depth: int = typer.Option(2, "--depth", help="Maximum BFS hop depth (1-5)"),
+    include_tests: bool = typer.Option(False, "--include-tests", help="Include test files in call graph"),
+    mermaid: bool = typer.Option(False, "--mermaid", help="Output Mermaid flowchart LR diagram"),
+    as_json: bool = typer.Option(False, "--json", help="Output structured JSON report"),
+) -> None:
+    """Trace multi-hop Tree-sitter AST callers and callees for a function or method."""
+    from patchcraft.codebase.call_graph import AstCallGraphAnalyzer
+
+    rep = AstCallGraphAnalyzer(repo, include_tests=include_tests).analyze(
+        symbol,
+        direction=direction,
+        max_depth=depth,
+    )
+    if as_json:
+        typer.echo(rep.model_dump_json(indent=2))
+    elif mermaid:
+        typer.echo(rep.render_mermaid())
+    else:
+        typer.echo(rep.format_text())
+
+
 @app.command(name="mcp-server")
 def mcp_server(
     repo: str = typer.Option(".", "--repo", "-r", help="Repository root directory to expose via MCP JSON-RPC 2.0"),

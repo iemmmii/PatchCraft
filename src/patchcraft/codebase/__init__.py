@@ -1,3 +1,9 @@
+from patchcraft.codebase.call_graph import (
+    AstCallGraphAnalyzer,
+    CallGraphHop,
+    CallSite,
+    SymbolCallGraphReport,
+)
 from patchcraft.codebase.dep_graph import (
     AstDependencyGraphAnalyzer,
     DependencyEdge,
@@ -32,7 +38,10 @@ from patchcraft.codebase.treesitter_extractor import extract_with_treesitter, is
 
 __all__ = [
     "AffectedTestSelector",
+    "AstCallGraphAnalyzer",
     "AstDependencyGraphAnalyzer",
+    "CallGraphHop",
+    "CallSite",
     "CodebaseSearchIndex",
     "DependencyEdge",
     "DependencyGraphReport",
@@ -48,6 +57,7 @@ __all__ = [
     "RepoMapConfig",
     "RepoMapGenerator",
     "SelectedTest",
+    "SymbolCallGraphReport",
     "SymbolContextReader",
     "SymbolDef",
     "SymbolHit",

@@ -972,6 +972,46 @@ class PatchCraftAgent(DefaultAgent):
                     outputs.append({"output": f"[RENAME SYMBOL ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
                 continue
 
+            if self.workspace_root is not None and vcmd.startswith("patchcraft-call-graph "):
+                from patchcraft.codebase.call_graph import AstCallGraphAnalyzer
+
+                try:
+                    raw_arg = vcmd.removeprefix("patchcraft-call-graph ").strip()
+                    if raw_arg.startswith("{"):
+                        spec = self._parse_json_cli_arg(raw_arg)
+                        if not isinstance(spec, dict) or not str(spec.get("symbol", "")).strip():
+                            raise ValueError("patchcraft-call-graph JSON requires non-empty 'symbol'.")
+                        cg_sym = str(spec["symbol"]).strip()
+                        cg_dir = str(spec.get("direction", "both"))
+                        cg_depth = int(spec.get("depth", 2))
+                        cg_tests = bool(spec.get("include_tests", False))
+                    else:
+                        cg_sym = raw_arg.strip("'\"")
+                        cg_dir = "both"
+                        cg_depth = 2
+                        cg_tests = False
+                    cg_rep = AstCallGraphAnalyzer(self.workspace_root, include_tests=cg_tests).analyze(
+                        cg_sym,
+                        direction=cg_dir,
+                        max_depth=cg_depth,
+                    )
+                    self.emit_event(
+                        EventType.TOOL_CALL,
+                        {
+                            "tool_name": "call_graph",
+                            "symbol": cg_rep.target_symbol,
+                            "direction": cg_rep.direction,
+                            "depth": cg_rep.max_depth,
+                            "upstream_edges": len(cg_rep.upstream_hops),
+                            "downstream_edges": len(cg_rep.downstream_hops),
+                            "impacted_files": len(cg_rep.impacted_files),
+                        },
+                    )
+                    outputs.append({"output": cg_rep.format_text(), "returncode": 0, "exception_info": ""})
+                except Exception as exc:
+                    outputs.append({"output": f"[CALL GRAPH ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
+                continue
+
             # Stage 1 M4: Intercept StructuredFileEditor virtual commands (patchcraft-view / edit / apply-batch / diff / rollback)
             if self.file_editor is not None and (
                 vcmd == "patchcraft-diff"
