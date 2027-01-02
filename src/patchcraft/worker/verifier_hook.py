@@ -1,17 +1,23 @@
-"""Built-in clean-worktree independent patch verifier for PatchCraftRedisWorker (P0-1, F17, F20).
+"""Built-in clean-worktree independent patch verifier for PatchCraftRedisWorker (P0-1, F17, F20, F25, F26).
 
-Runs the task's `verify_command` (and optional `regression_command`) on a fresh isolated
+Runs the task's managed `verify_command` (and optional `regression_command`) on a fresh isolated
 Git worktree checked out at the immutable `base_commit`:
-  1. Confirms baseline behavior BEFORE applying the candidate patch (detecting `ALREADY_RESOLVED`
-     when an empty diff already passes target tests on `base_commit`).
-  2. Applies the candidate patch cleanly via `git apply --binary -`.
-  3. Runs target verification + optional regression test suites and returns a structured,
-     SHA-256-bound verification report suitable for CraftRuntime `VERIFICATION_REPORT` upload.
+  1. Validates commands against the managed verification allowlist & shell-injection policy (P0 #4).
+  2. Confirms baseline behavior BEFORE applying the candidate patch, strictly distinguishing:
+     - `VERIFIED_FIX` (reproducible baseline failure -> patch applies cleanly -> target & mandatory regression pass),
+     - `BASELINE_ALREADY_PASSING` (non-empty patch but baseline target test already exited 0 -> F25 rejected),
+     - `ENV_ERROR` (timeout `124`, command-not-found `127`/`9009`, pytest no-tests-collected `5`, missing test runner -> F25 rejected),
+     - `ALREADY_RESOLVED` (empty diff + baseline target test exits 0 + mandatory regression ALSO exits 0 -> F26 enforced),
+     - `NO_CHANGES` (empty diff + baseline test fails),
+     - `REGRESSION_FAILED` / `TARGET_TEST_FAILED` / `APPLY_FAILED` / `COMMAND_REJECTED`.
+  3. Produces raw, SHA-256-bound execution evidence for CraftRuntime (`VERIFICATION_REPORT`) so Java
+     acts as the single authoritative business verdict evaluator.
 """
 from __future__ import annotations
 
 import os
 import platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -21,7 +27,92 @@ from typing import Any
 from patchcraft.contracts.command import TaskCommand
 from patchcraft.environments.patch_export import PatchExportResult
 
-VERIFIER_VERSION = "1.0"
+VERIFIER_VERSION = "1.1"
+MAX_VERIFICATION_CMD_LEN = 512
+
+_ALLOWED_EXECUTABLES = frozenset({
+    "pytest", "py.test", "python", "python3",
+    "mvn", "mvnw", "gradle", "gradlew", "javac", "java",
+    "npm", "pnpm", "yarn", "npx", "vitest", "jest", "tsc",
+    "go", "cargo", "ctest", "make", "dotnet", "unittest", "mkdir",
+})
+
+_FORBIDDEN_SHELL_SYNTAX_RE = re.compile(r"[\r\n\x00;`<>]|\$\(|\|\||\|")
+_FORBIDDEN_HIGH_RISK_RE = re.compile(
+    r"(?:\brm\s+-[a-z]*[rf]|\bcurl\b|\bwget\b|\bnc\b|\bnetcat\b|"
+    r"\bsudo\b|\bchmod\b|\bchown\b|\bgit\s+push\b|\beval\b|"
+    r"169\.254\.169\.254|metadata\.google\.internal|/etc/passwd|/etc/shadow|"
+    r"\b(?:sh|bash|zsh|cmd|powershell|pwsh)\s+-c\b|"
+    r"\bpython3?(?:\.exe)?\s+(?:-[a-zA-Z]+\s+)*-c\b|"
+    r"\bnode(?:\.exe)?\s+-e\b)",
+    re.IGNORECASE,
+)
+
+_ENV_ERROR_OUTPUT_RE = re.compile(
+    r"(?:command not found|is not recognized as an internal or external command|"
+    r"No module named ['\"]?(?:pytest|unittest)['\"]?|"
+    r"collected 0 items|no tests ran|ran 0 tests in|"
+    r"Could not find or load main class|Error: Could not find or load main class|"
+    r"No such file or directory: ['\"]?(?:pytest|mvn|gradle|java|javac))",
+    re.IGNORECASE,
+)
+
+
+def _extract_executable_basename(segment: str) -> str:
+    s = segment.strip()
+    if s.startswith('"'):
+        end = s.find('"', 1)
+        token = s[1:end] if end > 1 else s[1:]
+    elif s.startswith("'"):
+        end = s.find("'", 1)
+        token = s[1:end] if end > 1 else s[1:]
+    else:
+        token = s.split(None, 1)[0] if s else ""
+    base = token.replace("\\", "/").rsplit("/", 1)[-1].strip().lower()
+    for ext in (".exe", ".cmd", ".bat", ".sh"):
+        if base.endswith(ext) and len(base) > len(ext):
+            base = base[: -len(ext)]
+    return base
+
+
+def validate_verification_command(command: str, *, field_name: str = "verify_command") -> tuple[bool, str]:
+    """Validate managed verification command against shell injection, exfil, and non-allowlisted binaries (P0 #4)."""
+    cmd = (command or "").strip()
+    if not cmd:
+        return True, ""
+    if len(cmd) > MAX_VERIFICATION_CMD_LEN:
+        return False, f"{field_name} exceeds max length of {MAX_VERIFICATION_CMD_LEN} chars"
+    if _FORBIDDEN_SHELL_SYNTAX_RE.search(cmd):
+        return False, f"{field_name} contains forbidden shell control operators (allowed chain operator: '&&' only)"
+    if _FORBIDDEN_HIGH_RISK_RE.search(cmd):
+        return False, f"{field_name} contains disallowed high-risk command or inline execution pattern"
+    for seg in cmd.split("&&"):
+        trimmed = seg.strip()
+        if not trimmed:
+            return False, f"{field_name} contains an empty '&&' segment"
+        exe = _extract_executable_basename(trimmed)
+        if exe not in _ALLOWED_EXECUTABLES:
+            return False, f"{field_name} executable '{exe}' is not in the managed verification allowlist"
+    return True, ""
+
+
+def _classify_run_env_error(returncode: int, output: str) -> str | None:
+    """Detect non-defect execution anomalies (timeout, missing binary, 0 tests collected, missing test runner)."""
+    if returncode == 124:
+        return "command_timeout"
+    if returncode in (127, 9009):
+        return "command_not_found"
+    if returncode == 5:
+        return "no_tests_collected"
+    m = _ENV_ERROR_OUTPUT_RE.search(output or "")
+    if m:
+        matched = m.group(0).lower()
+        if "collected 0" in matched or "no tests ran" in matched or "ran 0 tests" in matched:
+            return "no_tests_collected"
+        if "no module named" in matched or "could not find or load main class" in matched:
+            return "missing_test_dependency"
+        return "command_not_found"
+    return None
 
 
 def _run_shell_command(command: str, *, cwd: Path, timeout_sec: int = 120) -> tuple[int, str]:
@@ -66,33 +157,60 @@ def run_default_patch_verification(
     regr_cmd = (ver_cfg.regression_command or "").strip() if ver_cfg else ""
     base_commit = export_res.base_commit
     env_label = f"python-{sys.version_info.major}.{sys.version_info.minor}/{platform.system()}"
+    isolation_mode = "git_worktree_local"
 
-    if not verify_cmd:
-        return {
-            "verified": False,
-            "repair_verdict": "VERIFICATION_FAILED",
-            "base_commit": base_commit,
-            "patch_sha256": export_res.sha256,
-            "verify_command": "",
-            "verifier_version": VERIFIER_VERSION,
-            "environment": env_label,
-            "error": "No verify_command supplied for independent verification.",
-        }
-
-    repo = Path(repo_path).resolve()
-    if not (repo / ".git").exists():
-        return {
-            "verified": False,
-            "repair_verdict": "VERIFICATION_FAILED",
+    def _base_report(**fields: Any) -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "base_commit": base_commit,
             "patch_sha256": export_res.sha256,
             "verify_command": verify_cmd,
+            "regression_command": regr_cmd,
             "verifier_version": VERIFIER_VERSION,
             "environment": env_label,
-            "error": f"Repository path is not a git repo: {repo}",
+            "isolation_mode": isolation_mode,
         }
+        payload.update(fields)
+        return payload
 
-    with tempfile.TemporaryDirectory(prefix="pc_verify_wt_") as tmp_dir:
+    if not verify_cmd:
+        return _base_report(
+            verified=False,
+            baseline_reproduced=False,
+            outcome_category="ENV_ERROR",
+            repair_verdict="VERIFICATION_FAILED",
+            error="No verify_command supplied for independent verification.",
+        )
+
+    ok_v, err_v = validate_verification_command(verify_cmd, field_name="verify_command")
+    if not ok_v:
+        return _base_report(
+            verified=False,
+            baseline_reproduced=False,
+            outcome_category="COMMAND_REJECTED",
+            repair_verdict="VERIFICATION_FAILED",
+            error=err_v,
+        )
+    ok_r, err_r = validate_verification_command(regr_cmd, field_name="regression_command")
+    if not ok_r:
+        return _base_report(
+            verified=False,
+            baseline_reproduced=False,
+            outcome_category="COMMAND_REJECTED",
+            repair_verdict="VERIFICATION_FAILED",
+            error=err_r,
+        )
+
+    repo = Path(repo_path).resolve()
+    if not (repo / ".git").exists():
+        return _base_report(
+            verified=False,
+            baseline_reproduced=False,
+            outcome_category="ENV_ERROR",
+            repair_verdict="VERIFICATION_FAILED",
+            error=f"Repository path is not a git repo: {repo}",
+        )
+
+    with tempfile.TemporaryDirectory(prefix="pc_verify_wt_", ignore_cleanup_errors=True) as tmp_dir:
         clean_wt = Path(tmp_dir) / "work"
         wt_add = subprocess.run(
             ["git", "worktree", "add", "--detach", str(clean_wt), base_commit],
@@ -104,49 +222,104 @@ def run_default_patch_verification(
             check=False,
         )
         if wt_add.returncode != 0:
-            return {
-                "verified": False,
-                "repair_verdict": "VERIFICATION_FAILED",
-                "base_commit": base_commit,
-                "patch_sha256": export_res.sha256,
-                "verify_command": verify_cmd,
-                "verifier_version": VERIFIER_VERSION,
-                "environment": env_label,
-                "error": f"Failed creating verification worktree at {base_commit}: {wt_add.stderr.strip()}",
-            }
+            return _base_report(
+                verified=False,
+                baseline_reproduced=False,
+                outcome_category="ENV_ERROR",
+                repair_verdict="VERIFICATION_FAILED",
+                error=f"Failed creating verification worktree at {base_commit}: {wt_add.stderr.strip()}",
+            )
 
         try:
             pre_rc, pre_out = _run_shell_command(verify_cmd, cwd=clean_wt, timeout_sec=timeout_sec)
+            pre_env_err = _classify_run_env_error(pre_rc, pre_out)
 
+            # 1. Empty diff path: check env errors, and ALWAYS run mandatory regression_command before ALREADY_RESOLVED (F26)
             if export_res.is_empty:
+                if pre_env_err:
+                    return _base_report(
+                        verified=False,
+                        already_resolved=False,
+                        baseline_reproduced=False,
+                        outcome_category="ENV_ERROR",
+                        repair_verdict="VERIFICATION_FAILED",
+                        pre_test_exit_code=pre_rc,
+                        post_test_exit_code=pre_rc,
+                        error=f"Baseline verification hit environment error ({pre_env_err}, rc={pre_rc}): {pre_out[:300]}",
+                    )
                 if pre_rc == 0:
-                    return {
-                        "verified": True,
-                        "already_resolved": True,
-                        "repair_verdict": "ALREADY_RESOLVED",
-                        "base_commit": base_commit,
-                        "patch_sha256": export_res.sha256,
-                        "verify_command": verify_cmd,
-                        "regression_command": regr_cmd,
-                        "pre_test_exit_code": pre_rc,
-                        "post_test_exit_code": pre_rc,
-                        "verifier_version": VERIFIER_VERSION,
-                        "environment": env_label,
-                        "error": "",
-                    }
-                return {
-                    "verified": False,
-                    "already_resolved": False,
-                    "repair_verdict": "NO_CHANGES",
-                    "base_commit": base_commit,
-                    "patch_sha256": export_res.sha256,
-                    "verify_command": verify_cmd,
-                    "pre_test_exit_code": pre_rc,
-                    "post_test_exit_code": pre_rc,
-                    "verifier_version": VERIFIER_VERSION,
-                    "environment": env_label,
-                    "error": f"Empty diff and baseline test still fails (rc={pre_rc}): {pre_out[:300]}",
-                }
+                    regr_rc: int | None = None
+                    regr_out = ""
+                    if regr_cmd:
+                        regr_rc, regr_out = _run_shell_command(regr_cmd, cwd=clean_wt, timeout_sec=timeout_sec)
+                        regr_env_err = _classify_run_env_error(regr_rc, regr_out)
+                        if regr_env_err:
+                            return _base_report(
+                                verified=False,
+                                already_resolved=False,
+                                baseline_reproduced=False,
+                                outcome_category="ENV_ERROR",
+                                repair_verdict="VERIFICATION_FAILED",
+                                pre_test_exit_code=pre_rc,
+                                post_test_exit_code=pre_rc,
+                                regression_exit_code=regr_rc,
+                                error=f"Baseline regression hit environment error ({regr_env_err}, rc={regr_rc}): {regr_out[:300]}",
+                            )
+                        if regr_rc != 0:
+                            return _base_report(
+                                verified=False,
+                                already_resolved=False,
+                                baseline_reproduced=False,
+                                outcome_category="REGRESSION_FAILED",
+                                repair_verdict="VERIFICATION_FAILED",
+                                pre_test_exit_code=pre_rc,
+                                post_test_exit_code=pre_rc,
+                                regression_exit_code=regr_rc,
+                                error=f"Empty diff passed target test but mandatory regression failed (rc={regr_rc}): {regr_out[:300]}",
+                            )
+                    return _base_report(
+                        verified=True,
+                        already_resolved=True,
+                        baseline_reproduced=False,
+                        outcome_category="ALREADY_RESOLVED",
+                        repair_verdict="ALREADY_RESOLVED",
+                        pre_test_exit_code=pre_rc,
+                        post_test_exit_code=pre_rc,
+                        regression_exit_code=regr_rc,
+                        error="",
+                    )
+                return _base_report(
+                    verified=False,
+                    already_resolved=False,
+                    baseline_reproduced=True,
+                    outcome_category="NO_CHANGES",
+                    repair_verdict="NO_CHANGES",
+                    pre_test_exit_code=pre_rc,
+                    post_test_exit_code=pre_rc,
+                    error=f"Empty diff and baseline test still fails (rc={pre_rc}): {pre_out[:300]}",
+                )
+
+            # 2. Non-empty patch path: baseline MUST reproduce a genuine non-env failure (F25)
+            if pre_env_err:
+                return _base_report(
+                    verified=False,
+                    already_resolved=False,
+                    baseline_reproduced=False,
+                    outcome_category="ENV_ERROR",
+                    repair_verdict="VERIFICATION_FAILED",
+                    pre_test_exit_code=pre_rc,
+                    error=f"Baseline target verification hit environment error ({pre_env_err}, rc={pre_rc}); defect reproduction inconclusive: {pre_out[:300]}",
+                )
+            if pre_rc == 0:
+                return _base_report(
+                    verified=False,
+                    already_resolved=False,
+                    baseline_reproduced=False,
+                    outcome_category="BASELINE_ALREADY_PASSING",
+                    repair_verdict="VERIFICATION_FAILED",
+                    pre_test_exit_code=pre_rc,
+                    error="Baseline target test already passed (rc=0) before applying patch; defect reproduction was not proven.",
+                )
 
             apply_proc = subprocess.run(
                 ["git", "apply", "--binary", "-"],
@@ -157,47 +330,83 @@ def run_default_patch_verification(
             )
             if apply_proc.returncode != 0:
                 apply_err = apply_proc.stderr.decode("utf-8", errors="replace").strip()
-                return {
-                    "verified": False,
-                    "repair_verdict": "VERIFICATION_FAILED",
-                    "base_commit": base_commit,
-                    "patch_sha256": export_res.sha256,
-                    "verify_command": verify_cmd,
-                    "pre_test_exit_code": pre_rc,
-                    "post_test_exit_code": apply_proc.returncode,
-                    "verifier_version": VERIFIER_VERSION,
-                    "environment": env_label,
-                    "error": f"git apply failed on clean base_commit {base_commit}: {apply_err[:300]}",
-                }
+                return _base_report(
+                    verified=False,
+                    already_resolved=False,
+                    baseline_reproduced=True,
+                    outcome_category="APPLY_FAILED",
+                    repair_verdict="VERIFICATION_FAILED",
+                    pre_test_exit_code=pre_rc,
+                    post_test_exit_code=apply_proc.returncode,
+                    error=f"git apply failed on clean base_commit {base_commit}: {apply_err[:300]}",
+                )
 
             post_rc, post_out = _run_shell_command(verify_cmd, cwd=clean_wt, timeout_sec=timeout_sec)
-            regr_rc: int | None = None
-            regr_out = ""
-            if post_rc == 0 and regr_cmd:
-                regr_rc, regr_out = _run_shell_command(regr_cmd, cwd=clean_wt, timeout_sec=timeout_sec)
-
-            ok = post_rc == 0 and (regr_rc is None or regr_rc == 0)
-            err_msg = ""
+            post_env_err = _classify_run_env_error(post_rc, post_out)
+            if post_env_err:
+                return _base_report(
+                    verified=False,
+                    already_resolved=False,
+                    baseline_reproduced=True,
+                    outcome_category="ENV_ERROR",
+                    repair_verdict="VERIFICATION_FAILED",
+                    pre_test_exit_code=pre_rc,
+                    post_test_exit_code=post_rc,
+                    error=f"Post-patch verification hit environment error ({post_env_err}, rc={post_rc}): {post_out[:300]}",
+                )
             if post_rc != 0:
-                err_msg = f"Target verification failed (rc={post_rc}): {post_out[:300]}"
-            elif regr_rc is not None and regr_rc != 0:
-                err_msg = f"Regression test suite failed (rc={regr_rc}): {regr_out[:300]}"
+                return _base_report(
+                    verified=False,
+                    already_resolved=False,
+                    baseline_reproduced=True,
+                    outcome_category="TARGET_TEST_FAILED",
+                    repair_verdict="VERIFICATION_FAILED",
+                    pre_test_exit_code=pre_rc,
+                    post_test_exit_code=post_rc,
+                    error=f"Target verification failed (rc={post_rc}): {post_out[:300]}",
+                )
 
-            return {
-                "verified": ok,
-                "already_resolved": False,
-                "repair_verdict": "VERIFIED" if ok else "VERIFICATION_FAILED",
-                "base_commit": base_commit,
-                "patch_sha256": export_res.sha256,
-                "verify_command": verify_cmd,
-                "regression_command": regr_cmd,
-                "pre_test_exit_code": pre_rc,
-                "post_test_exit_code": post_rc,
-                "regression_exit_code": regr_rc,
-                "verifier_version": VERIFIER_VERSION,
-                "environment": env_label,
-                "error": err_msg,
-            }
+            regr_rc = None
+            regr_out = ""
+            if regr_cmd:
+                regr_rc, regr_out = _run_shell_command(regr_cmd, cwd=clean_wt, timeout_sec=timeout_sec)
+                regr_env_err = _classify_run_env_error(regr_rc, regr_out)
+                if regr_env_err:
+                    return _base_report(
+                        verified=False,
+                        already_resolved=False,
+                        baseline_reproduced=True,
+                        outcome_category="ENV_ERROR",
+                        repair_verdict="VERIFICATION_FAILED",
+                        pre_test_exit_code=pre_rc,
+                        post_test_exit_code=post_rc,
+                        regression_exit_code=regr_rc,
+                        error=f"Regression test suite hit environment error ({regr_env_err}, rc={regr_rc}): {regr_out[:300]}",
+                    )
+                if regr_rc != 0:
+                    return _base_report(
+                        verified=False,
+                        already_resolved=False,
+                        baseline_reproduced=True,
+                        outcome_category="REGRESSION_FAILED",
+                        repair_verdict="VERIFICATION_FAILED",
+                        pre_test_exit_code=pre_rc,
+                        post_test_exit_code=post_rc,
+                        regression_exit_code=regr_rc,
+                        error=f"Regression test suite failed (rc={regr_rc}): {regr_out[:300]}",
+                    )
+
+            return _base_report(
+                verified=True,
+                already_resolved=False,
+                baseline_reproduced=True,
+                outcome_category="VERIFIED_FIX",
+                repair_verdict="VERIFIED",
+                pre_test_exit_code=pre_rc,
+                post_test_exit_code=post_rc,
+                regression_exit_code=regr_rc,
+                error="",
+            )
         finally:
             subprocess.run(
                 ["git", "worktree", "remove", "--force", str(clean_wt)],

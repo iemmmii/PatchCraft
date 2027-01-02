@@ -46,9 +46,10 @@ PatchCraft/
 │       ├── sinks/                  # EventSink, JsonlEventSink & RedisStreamEventSink
 │       ├── subagent/               # Read-only ExplorationSubagentRunner
 │       ├── tools/                  # StructuredFileEditor (unique match + create_file + atomic apply_unified_diff + apply_batch + rollback), AstSymbolRenamer, PatchConflictAnalyzer (`check-conflicts`), NativeToolSchemaRegistry & pure-Git WorkspaceSnapshotManager
-│       └── worker/                 # Stateless PatchCraftRedisWorker + verifier_hook.py (atomic Redis Lua ownership renew/ack, fail-closed lease & unknown-ownership guard, serial count=1 reclaim with cursor advancement, immutable base_commit across pause/resume/in-task commits, default clean-worktree verifier with STRICT_TESTS fail-fast & ALREADY_RESOLVED/NO_CHANGES distinction, formal CLI heartbeat daemon)
+│       ├── verification/           # Core runtime verification primitives (`HoldoutPatchVerifier`, `is_test_path`, `parse_diff_stats`) cleanly decoupled from offline `patchcraft.eval` (0 runtime->eval imports)
+│       └── worker/                 # Stateless PatchCraftRedisWorker + verifier_hook.py (atomic Redis Lua ownership renew/ack, fail-closed lease & unknown-ownership guard, serial count=1 reclaim with cursor advancement, immutable base_commit across pause/resume/in-task commits, default clean-worktree verifier with managed command allowlist + strict BASELINE_ALREADY_PASSING / ENV_ERROR / REGRESSION_FAILED / ALREADY_RESOLVED distinction, formal CLI heartbeat daemon)
 ├── Dockerfile                      # Production Python 3.12-slim distributed worker image (optional INSTALL_DOCKER_CLI arg)
-└── tests/patchcraft/               # 138 deterministic unit, fault-acceptance (F01-F20) & integration tests (dual-shell verified under real GNU Bash + Windows fallback shell)
+└── tests/patchcraft/               # 151 deterministic unit, fault-acceptance (F01-F26) & architecture-guard tests (dual-shell verified under real GNU Bash + Windows fallback shell)
 ```
 
 ---

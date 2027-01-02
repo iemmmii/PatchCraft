@@ -6,7 +6,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from patchcraft.codebase.diagnostics import check_syntax
-from patchcraft.eval.verifier import is_test_path, parse_diff_stats
+from patchcraft.verification import is_test_path, parse_diff_stats
 from patchcraft.guards.patch_security import FindingSeverity, PatchSecurityScanner
 
 

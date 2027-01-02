@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from patchcraft.environments.worktree import GitWorktreeManager
-from patchcraft.eval.verifier import HoldoutPatchVerifier, PatchVerificationResult
+from patchcraft.verification import HoldoutPatchVerifier, PatchVerificationResult
 
 
 class CandidateStrategy(BaseModel):

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from patchcraft.codebase.repo_map import RepoMapGenerator
-from patchcraft.eval.verifier import is_test_path
+from patchcraft.verification import is_test_path
 
 
 @dataclass(frozen=True)
