@@ -1038,6 +1038,32 @@ class PatchCraftAgent(DefaultAgent):
                     outputs.append({"output": f"[CHURN RISK ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
                 continue
 
+            if self.workspace_root is not None and (vcmd == "patchcraft-check-breaking" or vcmd.startswith("patchcraft-check-breaking ")):
+                from patchcraft.guards.breaking_changes import ApiBreakingChangeDetector
+
+                try:
+                    base_ref = vcmd.removeprefix("patchcraft-check-breaking").strip() or "HEAD"
+                    bc_rep = ApiBreakingChangeDetector().check_working_tree(self.workspace_root, base_ref=base_ref)
+                    self.emit_event(
+                        EventType.TOOL_CALL,
+                        {
+                            "tool_name": "check_breaking_changes",
+                            "files_checked": bc_rep.files_checked,
+                            "breaking_count": bc_rep.breaking_count,
+                            "clean": bc_rep.clean,
+                        },
+                    )
+                    outputs.append(
+                        {
+                            "output": bc_rep.format_text(),
+                            "returncode": 0 if bc_rep.clean else 1,
+                            "exception_info": "",
+                        }
+                    )
+                except Exception as exc:
+                    outputs.append({"output": f"[BREAKING CHECK ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
+                continue
+
             # Stage 1 M4: Intercept StructuredFileEditor virtual commands (patchcraft-view / edit / apply-batch / diff / rollback)
             if self.file_editor is not None and (
                 vcmd == "patchcraft-diff"

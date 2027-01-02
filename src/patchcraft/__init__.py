@@ -107,6 +107,9 @@ from patchcraft.eval import (
     summarize_profile,
 )
 from patchcraft.guards import (
+    ApiBreakingChangeDetector,
+    BreakingChangeFinding,
+    BreakingChangeReport,
     DoomLoopAlert,
     DoomLoopConfig,
     DoomLoopDetector,
@@ -159,6 +162,7 @@ __all__ = [
     "AblationEvalRunner",
     "AblationProfile",
     "AgentEvent",
+    "ApiBreakingChangeDetector",
     "ApprovalDecision",
     "ApprovalRequired",
     "AstCallGraphAnalyzer",
@@ -167,6 +171,8 @@ __all__ = [
     "AttachableDockerEnvironment",
     "BestOfNResult",
     "BestOfNSolver",
+    "BreakingChangeFinding",
+    "BreakingChangeReport",
     "BudgetSnapshot",
     "CallGraphHop",
     "CallSite",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import threading
@@ -117,6 +118,109 @@ class EpisodicMemoryStore:
 
         scored.sort(key=lambda pair: (-pair[0], pair[1].created_at), reverse=False)
         return [item for _, item in scored[:top_k]]
+
+    @staticmethod
+    def fingerprint(lesson: RepairLesson) -> str:
+        norm = "|".join(
+            [
+                lesson.repo_name.strip().lower(),
+                " ".join(lesson.task_summary.lower().split()),
+                " ".join(lesson.fix_summary.lower().split()),
+            ]
+        )
+        return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+    def append_deduplicated(self, lesson: RepairLesson) -> tuple[RepairLesson, bool]:
+        """Append lesson only if no semantically identical fingerprint already exists."""
+        fp = self.fingerprint(lesson)
+        existing = self.load_all()
+        for old in existing:
+            if self.fingerprint(old) == fp:
+                return old, False
+        self.append(lesson)
+        return lesson, True
+
+    def rewrite_all(self, lessons: list[RepairLesson]) -> None:
+        self.store_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.store_path.with_suffix(self.store_path.suffix + ".tmp")
+        with self._lock:
+            payload = "".join(item.model_dump_json() + "\n" for item in lessons)
+            tmp_path.write_text(payload, encoding="utf-8")
+            tmp_path.replace(self.store_path)
+
+    def prune(self, *, max_lessons: int = 200, drop_failed: bool = False) -> dict[str, int]:
+        """Deduplicate, optionally drop failed attempts, and cap store to `max_lessons` newest entries."""
+        all_items = self.load_all()
+        before = len(all_items)
+        deduped: list[RepairLesson] = []
+        seen_fps: set[str] = set()
+        # Keep newest occurrence when deduplicating
+        for item in reversed(all_items):
+            if drop_failed and not item.success:
+                continue
+            fp = self.fingerprint(item)
+            if fp in seen_fps:
+                continue
+            seen_fps.add(fp)
+            deduped.append(item)
+        deduped.reverse()
+        cap = max(1, int(max_lessons))
+        kept = deduped[-cap:]
+        self.rewrite_all(kept)
+        return {"before": before, "after": len(kept), "removed": max(0, before - len(kept))}
+
+    def export_bundle(self, out_path: Path | str, *, repo_name: str = "") -> int:
+        items = self.load_all()
+        if repo_name:
+            target = repo_name.strip().lower()
+            items = [x for x in items if x.repo_name.strip().lower() == target]
+        dst = Path(out_path)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text("".join(item.model_dump_json() + "\n" for item in items), encoding="utf-8")
+        return len(items)
+
+    def import_bundle(self, in_path: Path | str) -> dict[str, int]:
+        src = Path(in_path)
+        if not src.is_file():
+            raise FileNotFoundError(f"Memory bundle not found: {in_path}")
+        existing_fps = {self.fingerprint(item) for item in self.load_all()}
+        imported = 0
+        skipped = 0
+        for line in src.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                lesson = RepairLesson.model_validate_json(s)
+            except Exception:
+                skipped += 1
+                continue
+            fp = self.fingerprint(lesson)
+            if fp in existing_fps:
+                skipped += 1
+                continue
+            self.append(lesson)
+            existing_fps.add(fp)
+            imported += 1
+        return {"imported": imported, "skipped": skipped}
+
+    def stats(self) -> dict[str, object]:
+        items = self.load_all()
+        by_repo: Counter[str] = Counter()
+        by_lang: Counter[str] = Counter()
+        solved = 0
+        for it in items:
+            if it.success:
+                solved += 1
+            by_repo[it.repo_name or "general"] += 1
+            by_lang[it.language or "unknown"] += 1
+        return {
+            "total": len(items),
+            "solved": solved,
+            "failed": len(items) - solved,
+            "by_repo": dict(by_repo.most_common(10)),
+            "by_language": dict(by_lang.most_common(10)),
+        }
 
     @staticmethod
     def render_memory_block(lessons: list[RepairLesson]) -> str:

@@ -655,6 +655,57 @@ def check_conflicts_cmd(
         raise typer.Exit(code=1)
 
 
+@app.command(name="check-breaking")
+def check_breaking_cmd(
+    repo: str = typer.Argument(".", help="Git repository root directory"),
+    base_ref: str = typer.Option("HEAD", "--base-ref", help="Git ref to compare working tree against"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON report"),
+) -> None:
+    """Detect removed public symbols or incompatible signature breaks in working-tree edits."""
+    from patchcraft.guards.breaking_changes import ApiBreakingChangeDetector
+
+    rep = ApiBreakingChangeDetector().check_working_tree(repo, base_ref=base_ref)
+    if as_json:
+        typer.echo(rep.model_dump_json(indent=2))
+    else:
+        typer.echo(rep.render_markdown())
+    if not rep.clean:
+        raise typer.Exit(code=1)
+
+
+@app.command(name="memory-manage")
+def memory_manage_cmd(
+    store_path: str = typer.Argument(..., help="Path to EpisodicMemoryStore JSONL file"),
+    action: str = typer.Option("stats", "--action", "-a", help="stats | search | prune | export | import"),
+    query: str = typer.Option("", "--query", "-q", help="Search query (when action=search)"),
+    out_file: str = typer.Option("", "--file", "-f", help="Target file path for export/import"),
+    max_lessons: int = typer.Option(200, "--max", help="Max lessons retained during prune"),
+    drop_failed: bool = typer.Option(False, "--drop-failed", help="Drop failed attempts during prune"),
+) -> None:
+    """Inspect, search, deduplicate/prune, export, or import PatchCraft episodic memory stores."""
+    import json
+
+    from patchcraft.memory import EpisodicMemoryStore
+
+    store = EpisodicMemoryStore(store_path)
+    act = action.strip().lower()
+    if act == "stats":
+        typer.echo(json.dumps(store.stats(), indent=2))
+    elif act == "search":
+        hits = store.retrieve(query, top_k=5)
+        typer.echo(json.dumps([h.model_dump(mode="json") for h in hits], indent=2))
+    elif act == "prune":
+        typer.echo(json.dumps(store.prune(max_lessons=max_lessons, drop_failed=drop_failed), indent=2))
+    elif act == "export":
+        cnt = store.export_bundle(out_file)
+        typer.echo(json.dumps({"exported": cnt, "file": out_file}, indent=2))
+    elif act == "import":
+        typer.echo(json.dumps(store.import_bundle(out_file), indent=2))
+    else:
+        typer.echo(f"Unknown action: {action}", err=True)
+        raise typer.Exit(code=2)
+
+
 @app.command(name="mcp-server")
 def mcp_server(
     repo: str = typer.Option(".", "--repo", "-r", help="Repository root directory to expose via MCP JSON-RPC 2.0"),

@@ -258,6 +258,17 @@ _BUILTIN_TOOL_SPECS: tuple[NativeToolSpec, ...] = (
         },
     ),
     NativeToolSpec(
+        name="check_breaking_changes",
+        description="Audit working-tree edits against Git HEAD using AST signatures to catch removed public symbols or incompatible new required parameters.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "base_ref": {"type": "string", "minLength": 1},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
         name="apply_patch",
         description="Atomically apply a standard multi-file unified diff patch inside the workspace with pre-patch Git snapshot and Tree-sitter syntax rollback.",
         parameters={
@@ -510,6 +521,9 @@ class NativeToolSchemaRegistry:
                 ensure_ascii=False,
             )
             return {"tool_name": "bash", "command": f"patchcraft-churn-risk {payload}"}
+        if tool_name == "check_breaking_changes":
+            base_ref = str(arguments.get("base_ref", "HEAD")).strip() or "HEAD"
+            return {"tool_name": "bash", "command": f"patchcraft-check-breaking {base_ref}"}
         if tool_name == "apply_patch":
             payload = json.dumps(
                 {
