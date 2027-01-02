@@ -4,6 +4,11 @@ from patchcraft.codebase.call_graph import (
     CallSite,
     SymbolCallGraphReport,
 )
+from patchcraft.codebase.churn_risk import (
+    FileChurnRisk,
+    GitChurnRiskAnalyzer,
+    RepoChurnReport,
+)
 from patchcraft.codebase.dep_graph import (
     AstDependencyGraphAnalyzer,
     DependencyEdge,
@@ -49,11 +54,14 @@ __all__ = [
     "FailureDiagnosticsParser",
     "FailureDiagnosticsReport",
     "FailureFrame",
+    "FileChurnRisk",
     "FileDependencyNode",
     "FileOutline",
     "FileOutlineSummary",
+    "GitChurnRiskAnalyzer",
     "GrepHit",
     "ReferenceHit",
+    "RepoChurnReport",
     "RepoMapConfig",
     "RepoMapGenerator",
     "SelectedTest",

@@ -246,6 +246,18 @@ _BUILTIN_TOOL_SPECS: tuple[NativeToolSpec, ...] = (
         },
     ),
     NativeToolSpec(
+        name="git_churn_risk",
+        description="Rank historically churn-heavy and bug-fix-dense repository files combined with Tree-sitter AST symbol complexity.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "days": {"type": "integer", "minimum": 1, "maximum": 3650},
+                "top_n": {"type": "integer", "minimum": 1, "maximum": 50},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
         name="apply_patch",
         description="Atomically apply a standard multi-file unified diff patch inside the workspace with pre-patch Git snapshot and Tree-sitter syntax rollback.",
         parameters={
@@ -489,6 +501,15 @@ class NativeToolSchemaRegistry:
                 ensure_ascii=False,
             )
             return {"tool_name": "bash", "command": f"patchcraft-call-graph {payload}"}
+        if tool_name == "git_churn_risk":
+            payload = json.dumps(
+                {
+                    "days": int(arguments.get("days", 90)),
+                    "top_n": int(arguments.get("top_n", 12)),
+                },
+                ensure_ascii=False,
+            )
+            return {"tool_name": "bash", "command": f"patchcraft-churn-risk {payload}"}
         if tool_name == "apply_patch":
             payload = json.dumps(
                 {

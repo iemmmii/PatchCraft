@@ -23,8 +23,11 @@ from patchcraft.codebase import (
     CallSite,
     CodebaseSearchIndex,
     DiagnosticIssue,
+    FileChurnRisk,
     FileOutline,
+    GitChurnRiskAnalyzer,
     ReferenceHit,
+    RepoChurnReport,
     RepoMapConfig,
     RepoMapGenerator,
     SymbolCallGraphReport,
@@ -141,7 +144,15 @@ from patchcraft.subagent import (
     ExplorationSubagentRunner,
     ReadOnlyEnvironmentWrapper,
 )
-from patchcraft.tools import AstSymbolRenamer, EditResult, RenameResult, StructuredFileEditor
+from patchcraft.tools import (
+    AstSymbolRenamer,
+    EditResult,
+    HunkOverlap,
+    PatchConflictAnalyzer,
+    PatchConflictReport,
+    RenameResult,
+    StructuredFileEditor,
+)
 from patchcraft.worker import PatchCraftRedisWorker
 
 __all__ = [
@@ -192,13 +203,16 @@ __all__ = [
     "ExplorationSubagentRunner",
     "ExternalizedOutputRef",
     "ExternalizerConfig",
+    "FileChurnRisk",
     "FileOutline",
+    "GitChurnRiskAnalyzer",
     "GitWorktreeManager",
     "HierarchicalContextConfig",
     "HierarchicalContextManager",
     "HoldoutPatchVerifier",
     "HttpCheckpointStore",
     "HttpMcpClient",
+    "HunkOverlap",
     "InMemoryEventSink",
     "JsonlEventSink",
     "LimitsConfig",
@@ -210,6 +224,8 @@ __all__ = [
     "McpToolDefinition",
     "NullEventSink",
     "OutputExternalizer",
+    "PatchConflictAnalyzer",
+    "PatchConflictReport",
     "PatchCraftAgent",
     "PatchCraftAgentConfig",
     "PatchCraftMcpServer",
@@ -233,6 +249,7 @@ __all__ = [
     "RenameResult",
     "RepairLesson",
     "ReplayReport",
+    "RepoChurnReport",
     "RepoMapConfig",
     "RepoMapGenerator",
     "ReviewFinding",

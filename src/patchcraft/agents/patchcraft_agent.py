@@ -1012,6 +1012,32 @@ class PatchCraftAgent(DefaultAgent):
                     outputs.append({"output": f"[CALL GRAPH ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
                 continue
 
+            if self.workspace_root is not None and (vcmd == "patchcraft-churn-risk" or vcmd.startswith("patchcraft-churn-risk ")):
+                from patchcraft.codebase.churn_risk import GitChurnRiskAnalyzer
+
+                try:
+                    raw_arg = vcmd.removeprefix("patchcraft-churn-risk").strip()
+                    days, top_n = 90, 12
+                    if raw_arg.startswith("{"):
+                        spec = self._parse_json_cli_arg(raw_arg)
+                        if isinstance(spec, dict):
+                            days = int(spec.get("days", 90))
+                            top_n = int(spec.get("top_n", 12))
+                    cr_rep = GitChurnRiskAnalyzer(self.workspace_root).analyze(days=days, top_n=top_n)
+                    self.emit_event(
+                        EventType.TOOL_CALL,
+                        {
+                            "tool_name": "git_churn_risk",
+                            "days": cr_rep.window_days,
+                            "commits_analyzed": cr_rep.commits_analyzed,
+                            "hotspots": len(cr_rep.hotspots),
+                        },
+                    )
+                    outputs.append({"output": cr_rep.format_text(top_n=top_n), "returncode": 0, "exception_info": ""})
+                except Exception as exc:
+                    outputs.append({"output": f"[CHURN RISK ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
+                continue
+
             # Stage 1 M4: Intercept StructuredFileEditor virtual commands (patchcraft-view / edit / apply-batch / diff / rollback)
             if self.file_editor is not None and (
                 vcmd == "patchcraft-diff"

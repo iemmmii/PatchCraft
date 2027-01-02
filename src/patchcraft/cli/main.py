@@ -611,6 +611,50 @@ def call_graph_cmd(
         typer.echo(rep.format_text())
 
 
+@app.command(name="churn-risk")
+def churn_risk_cmd(
+    repo: str = typer.Argument(".", help="Git repository root directory"),
+    days: int = typer.Option(90, "--days", "-d", help="Lookback window in days"),
+    top: int = typer.Option(15, "--top", "-n", help="Maximum hotspots to display"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON report"),
+) -> None:
+    """Rank churn-heavy and bug-fix-dense files using Git history + Tree-sitter AST complexity."""
+    from patchcraft.codebase.churn_risk import GitChurnRiskAnalyzer
+
+    rep = GitChurnRiskAnalyzer(repo).analyze(days=days, top_n=top)
+    if as_json:
+        typer.echo(rep.model_dump_json(indent=2))
+    else:
+        typer.echo(rep.render_markdown(top_n=top))
+
+
+@app.command(name="check-conflicts")
+def check_conflicts_cmd(
+    patch_a: str = typer.Argument(..., help="Path to first unified diff patch file"),
+    patch_b: str = typer.Argument(..., help="Path to second unified diff patch file"),
+    repo: str | None = typer.Option(None, "--repo", "-r", help="Optional git repo to verify 3-way git apply composability"),
+    proximity: int = typer.Option(0, "--proximity", help="Warn when hunks in the same file are within N lines"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON report"),
+) -> None:
+    """Detect overlapping hunks and 3-way apply conflicts between two candidate patches."""
+    from pathlib import Path
+
+    from patchcraft.tools.patch_conflict import PatchConflictAnalyzer
+
+    rep = PatchConflictAnalyzer().analyze(
+        Path(patch_a).read_text(encoding="utf-8"),
+        Path(patch_b).read_text(encoding="utf-8"),
+        repo_root=repo,
+        proximity_lines=proximity,
+    )
+    if as_json:
+        typer.echo(rep.model_dump_json(indent=2))
+    else:
+        typer.echo(rep.render_markdown())
+    if rep.has_conflicts:
+        raise typer.Exit(code=1)
+
+
 @app.command(name="mcp-server")
 def mcp_server(
     repo: str = typer.Option(".", "--repo", "-r", help="Repository root directory to expose via MCP JSON-RPC 2.0"),
