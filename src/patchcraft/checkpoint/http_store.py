@@ -29,17 +29,75 @@ class HttpCheckpointStore:
         effective_internal = internal_token if internal_token is not None else os.getenv("PATCHCRAFT_INTERNAL_TOKEN")
         if effective_internal:
             self._headers["X-Craft-Internal-Token"] = effective_internal
+        self._execution_epochs: dict[str, int] = {}
+
+    def _headers_for_task(self, task_id: str) -> dict[str, str]:
+        headers = dict(self._headers)
+        epoch = self._execution_epochs.get(task_id)
+        if epoch is not None:
+            headers["X-Craft-Execution-Epoch"] = str(epoch)
+        return headers
+
+    def claim_execution_lease(self, task_id: str, worker_id: str) -> int:
+        """Atomically advance and acquire the monotonic execution fencing epoch on CraftRuntime."""
+        url = f"{self.base_url}/internal/tasks/{task_id}/claim"
+        resp = self._session.post(
+            url,
+            params={"workerId": worker_id},
+            headers=self._headers,
+            timeout=self.timeout_sec,
+        )
+        resp.raise_for_status()
+        epoch = int(resp.json()["executionEpoch"])
+        self._execution_epochs[task_id] = epoch
+        return epoch
+
+    def get_execution_epoch(self, task_id: str) -> int | None:
+        return self._execution_epochs.get(task_id)
 
     def save(self, state: CheckpointState) -> str:
         url = f"{self.base_url}/internal/tasks/{state.task_id}/checkpoints"
         resp = self._session.post(
             url,
             data=state.model_dump_json(),
-            headers=self._headers,
+            headers=self._headers_for_task(state.task_id),
             timeout=self.timeout_sec,
         )
         resp.raise_for_status()
         return state.checkpoint_id
+
+    def upload_artifact(
+        self,
+        task_id: str,
+        artifact_type: str,
+        content_text: str,
+        *,
+        filename: str | None = None,
+        content_type: str | None = None,
+        verified: bool = False,
+        base_commit: str | None = None,
+    ) -> dict[str, Any]:
+        """Upload durable task deliverable (PATCH / VERIFICATION_REPORT / SUMMARY) fenced by execution epoch."""
+        url = f"{self.base_url}/internal/tasks/{task_id}/artifacts"
+        payload: dict[str, Any] = {
+            "artifactType": artifact_type,
+            "contentText": content_text,
+            "verified": verified,
+        }
+        if filename:
+            payload["filename"] = filename
+        if content_type:
+            payload["contentType"] = content_type
+        if base_commit:
+            payload["baseCommit"] = base_commit
+        resp = self._session.post(
+            url,
+            json=payload,
+            headers=self._headers_for_task(task_id),
+            timeout=self.timeout_sec,
+        )
+        resp.raise_for_status()
+        return dict(resp.json())
 
     def load(self, task_id: str, checkpoint_id: str) -> CheckpointState:
         url = f"{self.base_url}/internal/tasks/{task_id}/checkpoints/{checkpoint_id}"

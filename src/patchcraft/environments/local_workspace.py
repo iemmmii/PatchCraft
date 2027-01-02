@@ -114,34 +114,42 @@ class LocalWorkspaceEnvironment:
             self._check_finished(pure_submit)
             return pure_submit
 
+        eff_timeout = timeout or self.config.timeout
+        cmd_args: list[str] | str = [self._bash_exe, "-c", command] if self._bash_exe else command
+        use_shell = self._bash_exe is None
+        popen_kwargs: dict[str, Any] = {
+            "cwd": work_dir,
+            "env": run_env,
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "shell": use_shell,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            popen_kwargs["start_new_session"] = True
+
+        proc: subprocess.Popen[bytes] | None = None
         try:
-            if self._bash_exe:
-                result = subprocess.run(
-                    [self._bash_exe, "-c", command],
-                    cwd=work_dir,
-                    env=run_env,
-                    text=True,
-                    timeout=timeout or self.config.timeout,
-                    encoding="utf-8",
-                    errors="replace",
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                )
-            else:
-                result = subprocess.run(
-                    command,
-                    shell=True,
-                    cwd=work_dir,
-                    env=run_env,
-                    text=True,
-                    timeout=timeout or self.config.timeout,
-                    encoding="utf-8",
-                    errors="replace",
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                )
-            output = {"output": result.stdout, "returncode": result.returncode, "exception_info": ""}
+            proc = subprocess.Popen(cmd_args, **popen_kwargs)
+            raw_bytes, _ = proc.communicate(timeout=eff_timeout)
+            text_out = (raw_bytes or b"").decode("utf-8", errors="replace")
+            output = {"output": text_out, "returncode": proc.returncode or 0, "exception_info": ""}
+        except subprocess.TimeoutExpired as exc:
+            if proc is not None:
+                self._terminate_process_tree(proc)
+            raw_out = exc.output
+            if isinstance(raw_out, bytes):
+                raw_out = raw_out.decode("utf-8", errors="replace")
+            output = {
+                "output": (raw_out or "") + f"\n[TIMEOUT] Command exceeded {eff_timeout}s and process tree was terminated.",
+                "returncode": -1,
+                "exception_info": f"Command timed out after {eff_timeout}s",
+            }
         except Exception as exc:
+            if proc is not None and proc.poll() is None:
+                self._terminate_process_tree(proc)
             raw_out = getattr(exc, "output", None)
             if isinstance(raw_out, bytes):
                 raw_out = raw_out.decode("utf-8", errors="replace")
@@ -153,6 +161,35 @@ class LocalWorkspaceEnvironment:
 
         self._check_finished(output)
         return output
+
+    @staticmethod
+    def _terminate_process_tree(proc: subprocess.Popen[Any]) -> None:
+        try:
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+            else:
+                import signal
+
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        try:
+            if proc.stdout is not None:
+                proc.stdout.close()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=2)
+        except Exception:
+            pass
 
     def _check_finished(self, output: dict[str, Any]) -> None:
         lines = str(output.get("output", "")).lstrip().splitlines(keepends=True)

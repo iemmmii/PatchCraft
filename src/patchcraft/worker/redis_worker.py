@@ -54,6 +54,7 @@ class PatchCraftRedisWorker:
         max_concurrency: int = 4,
         supported_models: list[str] | None = None,
         capabilities: list[str] | None = None,
+        lease_renew_interval_s: float = 20.0,
         local_archive_dir: Path | str | None = None,
         model_factory: Callable[[TaskCommand], Any] | None = None,
         fast_model_factory: Callable[[TaskCommand], Any] | None = None,
@@ -69,6 +70,7 @@ class PatchCraftRedisWorker:
         self.max_concurrency = max(1, int(max_concurrency))
         self.supported_models = list(supported_models or ["deepseek-chat"])
         self.capabilities = list(capabilities or ["treesitter", "lsp-diagnostics", "git-worktree", "python-3.13"])
+        self.lease_renew_interval_s = max(0.02, float(lease_renew_interval_s))
         self._state_lock = threading.Lock()
         self._active_task_ids: set[str] = set()
         self.active_tasks = 0
@@ -169,11 +171,19 @@ class PatchCraftRedisWorker:
         model = self._model_factory(cmd)
         fast_model = self._fast_model_factory(cmd) if self._fast_model_factory is not None else None
         env = self._env_factory(cmd)
+        if hasattr(self._checkpoint_store, "claim_execution_lease") and self.control_plane_url:
+            try:
+                self._checkpoint_store.claim_execution_lease(cmd.task_id, self.consumer_name)
+            except Exception as exc:
+                logger.warning("Failed claiming execution epoch for %s: %s", cmd.task_id, exc)
         cancel_probe = (
             (lambda tid=cmd.task_id: self._checkpoint_store.send_heartbeat(tid))
             if hasattr(self._checkpoint_store, "send_heartbeat")
             else None
         )
+        local_repo = cmd.repo_path if cmd.repo_path and Path(cmd.repo_path).is_dir() else None
+        from patchcraft.guards.submission import SubmissionGuardConfig
+
         agent = PatchCraftAgent(
             model=model,
             fast_model=fast_model,
@@ -186,6 +196,11 @@ class PatchCraftRedisWorker:
             step_limit=cmd.limits.max_steps,
             cost_limit=cmd.limits.max_cost_usd,
             policy=cmd.policy,
+            enable_repo_map=local_repo is not None,
+            repo_root_for_map=local_repo,
+            workspace_root_for_editor=local_repo,
+            enable_edit_semantic_lint=True,
+            submission_guard=SubmissionGuardConfig(enabled=local_repo is not None),
             system_template=DEFAULT_CLOUD_SYSTEM_TEMPLATE,
             instance_template=DEFAULT_CLOUD_INSTANCE_TEMPLATE,
             context={
@@ -200,15 +215,20 @@ class PatchCraftRedisWorker:
             self.active_tasks = len(self._active_task_ids)
         try:
             if cmd.command_type == CommandType.START:
-                return agent.run(cmd.problem_statement or "")
-            if cmd.command_type == CommandType.RESUME:
+                result = agent.run(cmd.problem_statement or "")
+            elif cmd.command_type == CommandType.RESUME:
                 if not cmd.checkpoint_ref:
                     raise ValueError("RESUME command requires checkpoint_ref.")
-                return agent.resume_from_checkpoint(
+                result = agent.resume_from_checkpoint(
                     cmd.checkpoint_ref,
                     approval_decision=cmd.approval_decision,
                 )
-            raise ValueError(f"Unsupported command type: {cmd.command_type}")
+            else:
+                raise ValueError(f"Unsupported command type: {cmd.command_type}")
+
+            if result.get("exit_status") == "Submitted" and hasattr(self._checkpoint_store, "upload_artifact"):
+                self._upload_task_deliverables(cmd, env, local_repo)
+            return result
         except Exception as exc:
             logger.exception("Worker failed processing task %s", cmd.task_id)
             agent.emit_event(EventType.TASK_FAILED, {"error": str(exc), "exit_status": type(exc).__name__})
@@ -223,14 +243,79 @@ class PatchCraftRedisWorker:
             if callable(cleanup):
                 cleanup()
 
+    def _upload_task_deliverables(self, cmd: TaskCommand, env: Any, local_repo: str | None) -> None:
+        patch_text = ""
+        if hasattr(env, "export_patch") and callable(env.export_patch):
+            try:
+                patch_text = str(env.export_patch() or "")
+            except Exception:
+                patch_text = ""
+        elif local_repo and (Path(local_repo) / ".git").exists():
+            import subprocess
+
+            res = subprocess.run(
+                ["git", "diff", "HEAD"],
+                cwd=local_repo,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if res.returncode == 0:
+                patch_text = res.stdout
+        if patch_text.strip():
+            self._checkpoint_store.upload_artifact(
+                cmd.task_id,
+                "PATCH",
+                patch_text,
+                filename="changes.patch",
+                verified=True,
+            )
+
+    def _start_pel_lease_renewer(
+        self,
+        stream_name: str,
+        msg_id: Any,
+        task_id: str,
+    ) -> tuple[threading.Event, threading.Thread]:
+        stop_ev = threading.Event()
+        interval = self.lease_renew_interval_s
+
+        def _renew() -> None:
+            while not stop_ev.wait(interval):
+                try:
+                    if hasattr(self._redis, "xclaim"):
+                        self._redis.xclaim(
+                            stream_name,
+                            self.consumer_group,
+                            self.consumer_name,
+                            min_idle_time=0,
+                            message_ids=[msg_id],
+                        )
+                except Exception as exc:
+                    logger.debug("PEL XCLAIM lease refresh failed for %s: %s", msg_id, exc)
+                try:
+                    if hasattr(self._checkpoint_store, "send_heartbeat"):
+                        self._checkpoint_store.send_heartbeat(task_id)
+                except Exception:
+                    pass
+
+        t = threading.Thread(target=_renew, name=f"pel-lease-{task_id[:12]}", daemon=True)
+        t.start()
+        return stop_ev, t
+
     def _process_stream_entry(self, stream_name: str, msg_id: Any, fields: dict[Any, Any]) -> bool:
         raw_payload = fields.get("payload") or fields.get(b"payload")
         if isinstance(raw_payload, bytes):
             raw_payload = raw_payload.decode("utf-8", errors="replace")
+        lease_stop: threading.Event | None = None
+        lease_thread: threading.Thread | None = None
         try:
             if not raw_payload:
                 raise ValueError(f"Missing 'payload' field in command entry {msg_id}")
             cmd = TaskCommand.model_validate_json(str(raw_payload))
+            lease_stop, lease_thread = self._start_pel_lease_renewer(stream_name, msg_id, cmd.task_id)
             self.handle_command(cmd)
             self._redis.xack(stream_name, self.consumer_group, msg_id)
             return True
@@ -247,6 +332,11 @@ class PatchCraftRedisWorker:
             )
             self._redis.xack(stream_name, self.consumer_group, msg_id)
             return False
+        finally:
+            if lease_stop is not None:
+                lease_stop.set()
+            if lease_thread is not None and lease_thread.is_alive():
+                lease_thread.join(timeout=1.0)
 
     def send_fleet_heartbeat(self, *, timeout_sec: float = 5.0) -> dict[str, Any]:
         """Register/refresh this worker node in CraftRuntime V13 Worker Registry and sync remote drain state."""

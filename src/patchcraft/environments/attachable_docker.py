@@ -79,6 +79,31 @@ class AttachableDockerEnvironment(DockerEnvironment):
         )
         return result.returncode == 0 and result.stdout.strip().lower() == "true"
 
+    def export_patch(self, base_ref: str = "HEAD") -> str:
+        """Export unified git diff directly from inside the attached/owned Docker container."""
+        if not self.container_id:
+            return ""
+        work_dir = getattr(self.config, "cwd", "/workspace") or "/workspace"
+        result = subprocess.run(
+            [
+                self.config.executable,
+                "exec",
+                "-w",
+                work_dir,
+                self.container_id,
+                "git",
+                "diff",
+                base_ref,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+        return result.stdout if result.returncode == 0 else ""
+
     def serialize(self) -> dict[str, Any]:
         data = super().serialize()
         data["info"]["config"]["attached_container_id"] = self.container_id

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import difflib
 import hashlib
 import re
 from collections import Counter
@@ -19,12 +20,14 @@ _ERROR_LINE_RE = re.compile(
 
 class DoomLoopTrigger(str, Enum):
     REPEATED_COMMAND = "REPEATED_COMMAND"
+    NEAR_DUPLICATE_COMMAND = "NEAR_DUPLICATE_COMMAND"
     REPEATED_ERROR = "REPEATED_ERROR"
     OSCILLATION = "OSCILLATION"
 
 
 class DoomLoopConfig(BaseModel):
     repeat_command_threshold: int = Field(default=3, ge=2)
+    near_duplicate_similarity: float = Field(default=0.78, gt=0.5, le=0.99)
     repeat_error_threshold: int = Field(default=3, ge=2)
     window_size: int = Field(default=8, ge=4)
     enable_oscillation_check: bool = True
@@ -51,6 +54,19 @@ class DoomLoopDetector:
     def normalize_command(command: str) -> str:
         return _WHITESPACE_RE.sub(" ", command.strip())
 
+    @classmethod
+    def command_similarity(cls, a: str, b: str) -> float:
+        na, nb = cls.normalize_command(a), cls.normalize_command(b)
+        if not na or not nb:
+            return 0.0
+        if na == nb:
+            return 1.0
+        return difflib.SequenceMatcher(None, na, nb).ratio()
+
+    def reset_command_streak(self) -> None:
+        """Clear consecutive command history after a workspace-mutating edit so post-edit re-verification is not flagged."""
+        self._recent_commands.clear()
+
     @staticmethod
     def compute_error_signature(output_text: str, returncode: int) -> str:
         lines = [line.strip() for line in output_text.splitlines() if line.strip()]
@@ -76,7 +92,7 @@ class DoomLoopDetector:
             if len(self._recent_error_sigs) > self.config.window_size:
                 self._recent_error_sigs = self._recent_error_sigs[-self.config.window_size :]
 
-        # 1. Consecutive identical command check
+        # 1. Consecutive identical or near-duplicate incremental-probe command check
         thresh_cmd = self.config.repeat_command_threshold
         if len(self._recent_commands) >= thresh_cmd:
             tail = self._recent_commands[-thresh_cmd:]
@@ -93,6 +109,22 @@ class DoomLoopDetector:
                         f"underlying files, revise your hypothesis, or run a targeted diagnostic instead."
                     ),
                 )
+            if all(len(c) >= 16 for c in tail):
+                pair_sims = [self.command_similarity(tail[i], tail[i + 1]) for i in range(len(tail) - 1)]
+                min_sim = min(pair_sims)
+                if min_sim >= self.config.near_duplicate_similarity:
+                    cmd_hash = hashlib.sha256(tail[0][:80].encode("utf-8")).hexdigest()[:10]
+                    return DoomLoopAlert(
+                        triggered=True,
+                        trigger_type=DoomLoopTrigger.NEAR_DUPLICATE_COMMAND,
+                        signature=f"near_{cmd_hash}",
+                        count=thresh_cmd,
+                        nudge_message=(
+                            f"[DOOM LOOP WARNING: NEAR_DUPLICATE_COMMAND] You executed {thresh_cmd} consecutive "
+                            f"near-duplicate commands (similarity={min_sim * 100:.0f}%) without advancing state. "
+                            f"Stop incremental probes; apply your code fix now or adopt a fundamentally different command."
+                        ),
+                    )
 
         # 2. A-B-A-B oscillation check
         if self.config.enable_oscillation_check and len(self._recent_commands) >= 4:

@@ -54,6 +54,15 @@ from patchcraft.tools.native_tools import NativeToolSchemaRegistry
 from patchcraft.tools.snapshot import WorkspaceSnapshotManager
 
 
+class SubmissionGuardFailed(Exception):
+    """Raised when mandatory SubmissionGuard validation fails after exhausting retries or errors."""
+
+    def __init__(self, issues: list[str], reason: str = "submission_guard_failed") -> None:
+        self.issues = list(issues)
+        self.reason = reason
+        super().__init__(f"{reason}: {'; '.join(self.issues)}")
+
+
 class PatchCraftAgentConfig(AgentConfig):
     """AgentConfig extended with Stage 0 cloud hooks and Stage 1 ablation feature flags."""
 
@@ -150,6 +159,7 @@ class PatchCraftAgent(DefaultAgent):
         self.cancellation_checker: Callable[[], bool] | None = cancellation_checker
         self._current_task_text: str = ""
         self._executed_commands: list[str] = []
+        self._consecutive_bash_commands: list[str] = []
         editor_root = self.config.workspace_root_for_editor or self.config.repo_root_for_map
         self.workspace_root: Path | None = (
             Path(editor_root).resolve()
@@ -175,11 +185,18 @@ class PatchCraftAgent(DefaultAgent):
         self.test_selector: AffectedTestSelector | None = (
             AffectedTestSelector(editor_root) if editor_root else None
         )
-        self.submission_guard: SubmissionGuard | None = (
-            SubmissionGuard(editor_root, self.config.submission_guard)
-            if editor_root and self.config.submission_guard.enabled
-            else None
-        )
+        guard_root = editor_root or (str(self.workspace_root) if self.workspace_root else None)
+        self._submission_guard_config_error: str | None = None
+        if self.config.submission_guard.enabled:
+            if not guard_root or not Path(guard_root).is_dir():
+                self.submission_guard = None
+                self._submission_guard_config_error = (
+                    f"SubmissionGuard is enabled but workspace path is missing or inaccessible: {guard_root!r}"
+                )
+            else:
+                self.submission_guard = SubmissionGuard(guard_root, self.config.submission_guard)
+        else:
+            self.submission_guard = None
         self._submission_rejections: int = 0
         self.subagent_runner = ExplorationSubagentRunner(
             model=subagent_model or fast_model or model,
@@ -1176,6 +1193,9 @@ class PatchCraftAgent(DefaultAgent):
                         risk_reason=ed_eval.reason,
                     )
                 editor_output = self._run_structured_editor_command(vcmd)
+                if editor_output.get("returncode") == 0 and not vcmd.startswith(("patchcraft-view ", "patchcraft-diff")):
+                    self._consecutive_bash_commands.clear()
+                    self.doom_loop_detector.reset_command_streak()
                 self.emit_event(
                     EventType.TOOL_RESULT,
                     {"tool_name": "structured_editor", "returncode": editor_output["returncode"]},
@@ -1243,34 +1263,129 @@ class PatchCraftAgent(DefaultAgent):
                     risk_reason=evaluation.reason,
                 )
 
+            if (
+                self.config.enable_doom_loop_detection
+                and "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT" not in command
+                and len(self._consecutive_bash_commands) >= 2
+            ):
+                norm_candidate = DoomLoopDetector.normalize_command(command)
+                prev1 = DoomLoopDetector.normalize_command(self._consecutive_bash_commands[-1])
+                prev2 = DoomLoopDetector.normalize_command(self._consecutive_bash_commands[-2])
+                exact_repeat = prev1 == norm_candidate and prev2 == norm_candidate
+                sim_1 = DoomLoopDetector.command_similarity(prev1, norm_candidate)
+                sim_2 = DoomLoopDetector.command_similarity(prev2, prev1)
+                near_repeat = (
+                    not exact_repeat
+                    and len(norm_candidate) >= 16
+                    and len(prev1) >= 16
+                    and len(prev2) >= 16
+                    and min(sim_1, sim_2) >= self.doom_loop_detector.config.near_duplicate_similarity
+                )
+                if exact_repeat or near_repeat:
+                    self.metrics.doom_loop_triggers += 1
+                    trigger_label = (
+                        "IDENTICAL_COMMAND_CIRCUIT_BREAKER"
+                        if exact_repeat
+                        else "NEAR_DUPLICATE_COMMAND_CIRCUIT_BREAKER"
+                    )
+                    self.emit_event(
+                        EventType.DOOM_LOOP_DETECTED,
+                        {
+                            "trigger_type": trigger_label,
+                            "command_preview": command.strip()[:120],
+                            "similarity": round(min(sim_1, sim_2), 3),
+                            "circuit_broken": True,
+                        },
+                    )
+                    reason_phrase = (
+                        "the exact same command"
+                        if exact_repeat
+                        else f"a near-duplicate incremental command (similarity={min(sim_1, sim_2) * 100:.0f}%)"
+                    )
+                    outputs.append(
+                        {
+                            "output": (
+                                f"[DOOM LOOP WARNING / CIRCUIT BREAKER] Refused to re-execute {reason_phrase} "
+                                "for a 3rd consecutive turn without modifying any files. You already have its output above. "
+                                "STOP repeating read/probe commands and apply your code fix now (e.g. via `patchcraft-edit`), "
+                                "run pytest to verify, or submit."
+                            ),
+                            "returncode": 125,
+                            "exception_info": "DoomLoopCircuitBreaker",
+                        }
+                    )
+                    continue
+
             try:
                 self._executed_commands.append(command)
+                self._consecutive_bash_commands.append(command)
+                if len(self._consecutive_bash_commands) > 12:
+                    self._consecutive_bash_commands = self._consecutive_bash_commands[-12:]
                 raw_result = self.env.execute(action)
             except Submitted:
-                if (
-                    self.submission_guard is not None
-                    and self._submission_rejections < self.config.max_submission_retries
-                ):
-                    verdict = self.submission_guard.validate()
-                    if not verdict.allowed:
-                        self._submission_rejections += 1
+                if self.config.submission_guard.enabled:
+                    if self.submission_guard is None or self._submission_guard_config_error:
+                        err_msg = (
+                            self._submission_guard_config_error
+                            or "SubmissionGuard is enabled but guard instance is unavailable."
+                        )
                         self.emit_event(
                             EventType.TOOL_RESULT,
                             {
                                 "tool_name": tool_name,
                                 "returncode": 1,
                                 "submission_blocked": True,
+                                "exhausted": True,
+                                "issues": [err_msg],
+                            },
+                        )
+                        raise SubmissionGuardFailed([err_msg], reason="submission_guard_workspace_missing")
+                    try:
+                        verdict = self.submission_guard.validate()
+                    except Exception as guard_exc:
+                        err_msg = f"SubmissionGuard validator raised {type(guard_exc).__name__}: {guard_exc}"
+                        self.emit_event(
+                            EventType.TOOL_RESULT,
+                            {
+                                "tool_name": tool_name,
+                                "returncode": 1,
+                                "submission_blocked": True,
+                                "exhausted": True,
+                                "issues": [err_msg],
+                            },
+                        )
+                        raise SubmissionGuardFailed([err_msg], reason="submission_guard_error") from guard_exc
+                    if not verdict.allowed:
+                        if self._submission_rejections < self.config.max_submission_retries:
+                            self._submission_rejections += 1
+                            self.emit_event(
+                                EventType.TOOL_RESULT,
+                                {
+                                    "tool_name": tool_name,
+                                    "returncode": 1,
+                                    "submission_blocked": True,
+                                    "issues": verdict.issues,
+                                },
+                            )
+                            outputs.append(
+                                {
+                                    "output": verdict.to_feedback_message(),
+                                    "returncode": 1,
+                                    "exception_info": "SubmissionGuardBlocked",
+                                }
+                            )
+                            continue
+                        self.emit_event(
+                            EventType.TOOL_RESULT,
+                            {
+                                "tool_name": tool_name,
+                                "returncode": 1,
+                                "submission_blocked": True,
+                                "exhausted": True,
                                 "issues": verdict.issues,
                             },
                         )
-                        outputs.append(
-                            {
-                                "output": verdict.to_feedback_message(),
-                                "returncode": 1,
-                                "exception_info": "SubmissionGuardBlocked",
-                            }
-                        )
-                        continue
+                        raise SubmissionGuardFailed(verdict.issues, reason="submission_guard_exhausted")
                 self.emit_event(
                     EventType.TOOL_RESULT,
                     {"tool_name": tool_name, "returncode": 0, "submitted": True},
@@ -1327,6 +1442,32 @@ class PatchCraftAgent(DefaultAgent):
                 except ApprovalRequired as e:
                     self.save(self.config.output_path)
                     return dict(e.messages[-1].get("extra", {}))
+                except SubmissionGuardFailed as e:
+                    fail_extra = {
+                        "exit_status": "SubmissionGuardFailed",
+                        "submission": "",
+                        "reason": e.reason,
+                        "issues": e.issues,
+                    }
+                    self.add_messages(
+                        {
+                            "role": "exit",
+                            "content": "; ".join(e.issues),
+                            "extra": fail_extra,
+                        }
+                    )
+                    self.save_checkpoint(status=TaskStatus.FAILED)
+                    self.emit_event(
+                        EventType.TASK_FAILED,
+                        {
+                            "exit_status": "SubmissionGuardFailed",
+                            "reason": e.reason,
+                            "issues": e.issues,
+                            "metrics": self.metrics.model_dump(mode="json"),
+                        },
+                    )
+                    self.save(self.config.output_path)
+                    return fail_extra
                 except FormatError as e:
                     self.cost += e.messages[0].get("extra", {}).get("cost", 0.0)
                     self.n_consecutive_format_errors += 1
@@ -1407,6 +1548,7 @@ class PatchCraftAgent(DefaultAgent):
         """Start a fresh run, optionally injecting a static RepoMap and Episodic Memory into the initial task prefix."""
         self._current_task_text = task
         self._executed_commands = []
+        self._consecutive_bash_commands = []
         repo_map_text = ""
         if self.config.enable_repo_map and self.config.repo_root_for_map:
             repo_map_text = self.repo_map_generator.render(self.config.repo_root_for_map, query_text=task)

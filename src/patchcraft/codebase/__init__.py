@@ -49,6 +49,7 @@ from patchcraft.codebase.repo_map import (
 )
 from patchcraft.codebase.search import CodebaseSearchIndex, GrepHit, ReferenceHit, SymbolHit
 from patchcraft.codebase.symbol_reader import FileOutlineSummary, SymbolContextReader, SymbolSlice
+from patchcraft.codebase.test_discovery import ProjectTestDiscoverer, TestDiscoveryReport, TestRunnerProfile
 from patchcraft.codebase.test_selector import AffectedTestSelector, SelectedTest, TestSelectionResult
 from patchcraft.codebase.treesitter_extractor import extract_with_treesitter, is_treesitter_available
 
@@ -75,6 +76,7 @@ __all__ = [
     "GitChurnRiskAnalyzer",
     "GrepHit",
     "LspDiagnosticsClient",
+    "ProjectTestDiscoverer",
     "ReferenceHit",
     "RepoChurnReport",
     "RepoMapConfig",
@@ -88,6 +90,8 @@ __all__ = [
     "SymbolDef",
     "SymbolHit",
     "SymbolSlice",
+    "TestDiscoveryReport",
+    "TestRunnerProfile",
     "TestSelectionResult",
     "check_python_syntax",
     "check_syntax",

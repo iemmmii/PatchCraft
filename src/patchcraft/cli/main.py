@@ -843,6 +843,17 @@ def doctor() -> None:
     typer.echo(f"  API Config  : {'CONFIGURED' if env_present else 'NOT CONFIGURED (optional for offline tests)'}")
 
 
+@app.command("discover-tests")
+def discover_tests(
+    repo: Path = typer.Argument(Path("."), help="Repository root directory to inspect"),
+) -> None:
+    """Auto-detect project test frameworks and exact test commands (Python/Java/TS/Go)."""
+    from patchcraft.codebase.test_discovery import ProjectTestDiscoverer
+
+    rep = ProjectTestDiscoverer(repo).discover()
+    typer.echo(rep.format_text())
+
+
 @app.command("eval-swebench")
 def eval_swebench(
     dataset: Path = typer.Argument(..., help="Path to SWE-bench / SWE-bench Lite JSONL dataset"),

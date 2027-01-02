@@ -230,6 +230,7 @@ class SweBenchInstanceResult(BaseModel):
     diff_lines: int = 0
     disallowed_test_edits: list[str] = Field(default_factory=list)
     security_clean: bool = True
+    failure_category: str = ""
     model_patch: str = ""
     error: str = ""
 
@@ -275,15 +276,16 @@ class SweBenchRunSummary(BaseModel):
             [
                 "",
                 "## Per-Instance Breakdown",
-                "| Instance | Profile | Status | Resolved | Steps | Cache Hit | Diff Lines | Security | Wall (s) |",
-                "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+                "| Instance | Profile | Status | Resolved | Failure Category | Steps | Cache Hit | Diff Lines | Security | Wall (s) |",
+                "| :--- | :--- | :---: | :---: | :--- | :---: | :---: | :---: | :---: | :---: |",
             ]
         )
         for r in self.results:
             sec = "CLEAN" if r.security_clean else "ALERT"
+            fcat = r.failure_category or "-"
             lines.append(
                 f"| `{r.instance_id}` | `{r.profile}` | `{r.exit_status}` | **{'PASS' if r.resolved else 'FAIL'}** | "
-                f"{r.steps} | {r.cache_hit_pct:.1f}% | {r.diff_lines} | `{sec}` | {r.wall_time_sec:.2f} |"
+                f"`{fcat}` | {r.steps} | {r.cache_hit_pct:.1f}% | {r.diff_lines} | `{sec}` | {r.wall_time_sec:.2f} |"
             )
         lines.append("")
         return "\n".join(lines)
@@ -427,10 +429,20 @@ class SweBenchLiteRunner:
             safe_id = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in instance.instance_id)[:40]
 
             with wt_mgr.session(f"{profile}_{safe_id}", base_ref=instance.base_commit) as wt:
+                wt_env = dict(merged_env)
+                src_dir = wt.worktree_path / "src"
+                py_entries = [str(src_dir)] if src_dir.is_dir() else []
+                py_entries.append(str(wt.worktree_path))
+                if wt_env.get("PYTHONPATH"):
+                    py_entries.append(wt_env["PYTHONPATH"])
+                elif os.environ.get("PYTHONPATH"):
+                    py_entries.append(os.environ["PYTHONPATH"])
+                wt_env["PYTHONPATH"] = os.pathsep.join(py_entries)
+
                 exec_env = LocalWorkspaceEnvironment(
                     cwd=str(wt.worktree_path),
                     timeout=self.command_timeout_sec,
-                    env=merged_env,
+                    env=wt_env,
                 )
                 model = model_factory(profile, instance)
                 prompt_text = instance.problem_statement
@@ -444,14 +456,18 @@ class SweBenchLiteRunner:
                         step_limit=self.step_limit,
                         cost_limit=self.cost_limit,
                         system_template=(
-                            "You are a software engineering agent. Diagnose and fix the issue inside the repository. "
-                            "Do NOT edit test files. Run tests to verify, then finish with:\n"
+                            "You are a software engineering agent already inside the repository root directory "
+                            "(run commands directly in `.` — do NOT run `cd /repo` or `find /`). "
+                            "Diagnose and fix the issue cleanly WITHOUT modifying any test files. "
+                            "Run relevant pytest tests to verify, then submit with standalone:\n"
                             "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
                         ),
                         instance_template="{{ task }}",
+                        context={"context_class": "full"},
                     )
                 else:
                     from patchcraft.agents.patchcraft_agent import PatchCraftAgent
+                    from patchcraft.context.budget_monitor import ContextBudgetConfig
 
                     agent = PatchCraftAgent(
                         model=model,
@@ -463,18 +479,26 @@ class SweBenchLiteRunner:
                         repo_root_for_map=str(wt.worktree_path),
                         workspace_root_for_editor=str(wt.worktree_path),
                         enable_edit_semantic_lint=True,
+                        budget_monitor=ContextBudgetConfig(
+                            warn_step_ratio=0.65,
+                            critical_ratio=0.85,
+                        ),
                         submission_guard=SubmissionGuardConfig(
                             enabled=True,
                             disallow_test_edits=self.disallow_test_edits,
                             check_python_syntax=True,
                         ),
                         system_template=(
-                            "You are PatchCraft, an autonomous software engineering agent. "
-                            "Diagnose the root cause and apply a minimal, clean fix WITHOUT modifying test files. "
-                            "You may use standalone built-in commands (`patchcraft-read-symbol`, `patchcraft-grep`, "
-                            "`patchcraft-edit`, `patchcraft-apply-batch`, `patchcraft-lint`, `patchcraft-review`) "
-                            "or shell commands. Run relevant tests, then submit with standalone:\n"
-                            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+                            "You are PatchCraft, an autonomous software engineering agent already inside the repository root directory "
+                            "(run commands directly in `.` — do NOT run `cd /repo` or `find /`). "
+                            "Be concise and decisive: inspect the target symbol/file, check edge cases in nearby code/tests, "
+                            "apply a minimal clean fix WITHOUT modifying test files, run the relevant pytest file once to verify, "
+                            "and immediately submit with standalone:\n"
+                            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n"
+                            "Standalone single-line built-in helpers (do NOT chain with `&&` or `;`): "
+                            "`patchcraft-read-symbol <symbol>`, `patchcraft-grep <pattern>`, "
+                            '`patchcraft-edit {"path": "...", "old_str": "...", "new_str": "..."}`, '
+                            "`patchcraft-lint <path>`, `patchcraft-review`."
                         ),
                         instance_template="{{ task }}",
                         context={
@@ -484,8 +508,13 @@ class SweBenchLiteRunner:
                         },
                     )
 
-                run_res = agent.run(prompt_text)
-                exit_status = str(run_res.get("exit_status") or "Unknown")
+                try:
+                    run_res = agent.run(prompt_text)
+                    exit_status = str(run_res.get("exit_status") or "Unknown")
+                    run_error = ""
+                except Exception as run_exc:
+                    exit_status = type(run_exc).__name__
+                    run_error = str(run_exc)[:400]
                 model_patch = wt_mgr.export_patch(wt.worktree_path)
                 steps = int(getattr(agent, "n_calls", 0) or 0)
                 prompt_t, cached_t, comp_t, hit_pct, cost = self._extract_token_stats(agent)
@@ -506,6 +535,22 @@ class SweBenchLiteRunner:
             sec = PatchSecurityScanner().scan_diff(model_patch)
 
         wall = round(time.perf_counter() - started, 3)
+        combined_err = run_error or (verification.error or "")
+        failure_cat = ""
+        if not verification.resolved:
+            err_low = f"{exit_status} {combined_err}".lower()
+            if "context" in err_low or "maximum context length" in err_low or "badrequest" in err_low:
+                failure_cat = "context_overflow"
+            elif "limits" in err_low or (exit_status != "Submitted" and steps >= self.step_limit):
+                failure_cat = "step_limit"
+            elif not model_patch.strip():
+                failure_cat = "empty_patch"
+            elif verification.disallowed_test_edits:
+                failure_cat = "test_tampering"
+            elif "timeout" in err_low:
+                failure_cat = "timeout"
+            else:
+                failure_cat = "test_regression_or_wrong_fix"
         return SweBenchInstanceResult(
             instance_id=instance.instance_id,
             repo=instance.repo,
@@ -524,8 +569,9 @@ class SweBenchLiteRunner:
             diff_lines=verification.total_churn,
             disallowed_test_edits=list(verification.disallowed_test_edits),
             security_clean=sec.clean,
+            failure_category=failure_cat,
             model_patch=model_patch,
-            error=verification.error or "",
+            error=combined_err,
         )
 
     def run_dataset(
@@ -541,14 +587,19 @@ class SweBenchLiteRunner:
         results: list[SweBenchInstanceResult] = []
         for profile in profiles:
             for inst in instances:
-                results.append(
-                    self.run_instance(
-                        inst,
-                        profile=profile,
-                        model_factory=model_factory,
-                        model_name=model_name,
-                    )
+                print(f"[SWE-bench] START {profile} :: {inst.instance_id}", flush=True)
+                res = self.run_instance(
+                    inst,
+                    profile=profile,
+                    model_factory=model_factory,
+                    model_name=model_name,
                 )
+                print(
+                    f"[SWE-bench] DONE  {profile} :: {inst.instance_id} | resolved={res.resolved} "
+                    f"steps={res.steps} cache={res.cache_hit_pct}% churn={res.diff_lines} wall={res.wall_time_sec}s",
+                    flush=True,
+                )
+                results.append(res)
 
         summaries: list[SweBenchProfileSummary] = []
         for profile in profiles:
