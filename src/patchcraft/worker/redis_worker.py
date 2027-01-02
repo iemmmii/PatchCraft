@@ -104,6 +104,7 @@ class PatchCraftRedisWorker:
         lease_claim_retries: int = 2,
         lease_claim_backoff_s: float = 0.2,
         enable_default_verifier: bool = True,
+        verification_isolation_policy: str = "TRUSTED_LOCAL",
         local_archive_dir: Path | str | None = None,
         model_factory: Callable[[TaskCommand], Any] | None = None,
         fast_model_factory: Callable[[TaskCommand], Any] | None = None,
@@ -127,6 +128,7 @@ class PatchCraftRedisWorker:
         self.lease_claim_retries = max(0, int(lease_claim_retries))
         self.lease_claim_backoff_s = max(0.01, float(lease_claim_backoff_s))
         self.enable_default_verifier = bool(enable_default_verifier)
+        self.verification_isolation_policy = str(verification_isolation_policy or "TRUSTED_LOCAL").strip().upper()
         self._reclaim_cursor: str = "0-0"
         self._state_lock = threading.Lock()
         self._active_task_ids: set[str] = set()
@@ -309,7 +311,10 @@ class PatchCraftRedisWorker:
             and local_repo is not None
             and (Path(local_repo) / ".git").exists()
         ):
-            return lambda c, exp: run_default_patch_verification(c, exp, local_repo)
+            iso_policy = self.verification_isolation_policy
+            return lambda c, exp: run_default_patch_verification(
+                c, exp, local_repo, isolation_policy=iso_policy, container_runner=None
+            )
         return None
 
     def _export_task_patch(self, env: Any, local_repo: str | None, base_commit: str | None) -> PatchExportResult:
@@ -423,22 +428,49 @@ class PatchCraftRedisWorker:
                     else str(ver_res.get("repair_verdict") or ("NO_CHANGES" if export_res.is_empty else "VERIFICATION_FAILED"))
                 )
             )
-            ver_payload = {
-                "task_id": cmd.task_id,
-                "base_commit": effective_base,
-                "patch_sha256": uploaded_sha,
-                "verified": ver_ok,
-                "already_resolved": already_resolved,
-                "repair_verdict": repair_verdict,
-                "verify_command": ver_res.get("verify_command", ""),
-                "regression_command": ver_res.get("regression_command", ""),
-                "pre_test_exit_code": ver_res.get("pre_test_exit_code"),
-                "post_test_exit_code": ver_res.get("post_test_exit_code", ver_res.get("exit_code")),
-                "regression_exit_code": ver_res.get("regression_exit_code"),
-                "environment": ver_res.get("environment", ""),
-                "verifier_version": ver_res.get("verifier_version", "1.0"),
-                "error": ver_res.get("error", ""),
-            }
+            default_outcome = (
+                "ALREADY_RESOLVED"
+                if already_resolved
+                else (
+                    "VERIFIED_FIX"
+                    if ver_ok
+                    else ("NO_CHANGES" if export_res.is_empty else "TARGET_TEST_FAILED")
+                )
+            )
+            raw_baseline_reproduced = ver_res.get("baseline_reproduced")
+            if raw_baseline_reproduced is None:
+                pre_code = ver_res.get("pre_test_exit_code")
+                baseline_reproduced = bool(
+                    isinstance(pre_code, int) and pre_code not in (0, 5, 124, 127, 9009)
+                )
+            else:
+                baseline_reproduced = bool(raw_baseline_reproduced)
+
+            from patchcraft.contracts.verification_report import VerificationReportPayload
+
+            report_model = VerificationReportPayload(
+                schema_version="1.0",
+                task_id=cmd.task_id,
+                revision_id=ver_res.get("revision_id"),
+                verification_run_id=ver_res.get("verification_run_id"),
+                base_commit=effective_base,
+                patch_sha256=uploaded_sha if not export_res.is_empty else (uploaded_sha or None),
+                verified=ver_ok,
+                already_resolved=already_resolved,
+                baseline_reproduced=baseline_reproduced,
+                outcome_category=str(ver_res.get("outcome_category") or default_outcome),
+                repair_verdict=repair_verdict,
+                verify_command=ver_res.get("verify_command", ""),
+                regression_command=ver_res.get("regression_command", ""),
+                pre_test_exit_code=ver_res.get("pre_test_exit_code"),
+                post_test_exit_code=ver_res.get("post_test_exit_code", ver_res.get("exit_code")),
+                regression_exit_code=ver_res.get("regression_exit_code"),
+                isolation_mode=str(ver_res.get("isolation_mode") or "git_worktree_local"),
+                environment=ver_res.get("environment", ""),
+                verifier_version=str(ver_res.get("verifier_version") or "1.1"),
+                error=str(ver_res.get("error") or ""),
+            )
+            ver_payload = report_model.model_dump()
             if has_uploader:
                 try:
                     self._checkpoint_store.upload_artifact(

@@ -178,6 +178,9 @@ class PatchCraftAgent(DefaultAgent):
             if editor_root
             else (Path(env.config.cwd).resolve() if isinstance(env, LocalWorkspaceEnvironment) else None)
         )
+        self.feedback_advisor.tracker.base_commit = self.base_commit
+        if self.workspace_root is not None:
+            self.feedback_advisor.sync_workspace(self.workspace_root, note="initial")
         self.file_editor: StructuredFileEditor | None = (
             StructuredFileEditor(
                 editor_root,
@@ -265,6 +268,7 @@ class PatchCraftAgent(DefaultAgent):
         if callable(export_ctx):
             context_state = dict(export_ctx())
         context_state["budget_monitor"] = self.budget_monitor.export_state()
+        context_state["feedback_advisor"] = self.feedback_advisor.export_state()
         if self.plan_manager.plan is not None:
             context_state["execution_plan"] = self.plan_manager.export_state()
         return CheckpointState(
@@ -1211,7 +1215,7 @@ class PatchCraftAgent(DefaultAgent):
                 if editor_output.get("returncode") == 0 and not vcmd.startswith(("patchcraft-view ", "patchcraft-diff")):
                     self._consecutive_bash_commands.clear()
                     self.doom_loop_detector.reset_command_streak()
-                    self.feedback_advisor.mark_workspace_edited()
+                    self.feedback_advisor.mark_workspace_edited(self.workspace_root)
                 self.emit_event(
                     EventType.TOOL_RESULT,
                     {"tool_name": "structured_editor", "returncode": editor_output["returncode"]},
@@ -1350,10 +1354,17 @@ class PatchCraftAgent(DefaultAgent):
                 raise
 
             processed_result = self._post_process_tool_output(command, raw_result)
+            # D1 & F37/F38: Always sync actual workspace diff fingerprint after shell actions so script/sed/git edits
+            # advance workspace_revision identically to structured editor calls!
+            if self.workspace_root is not None:
+                if self.feedback_advisor.sync_workspace(self.workspace_root, note="shell_action"):
+                    self._consecutive_bash_commands.clear()
+                    self.doom_loop_detector.reset_command_streak()
             fb_decision = self.feedback_advisor.observe(
                 command,
                 returncode=int(processed_result.get("returncode", 0) or 0),
                 output_text=str(raw_result.get("output", "")),
+                workspace_root=self.workspace_root,
             )
             if fb_decision is not None:
                 processed_result = dict(processed_result)
@@ -1367,6 +1378,9 @@ class PatchCraftAgent(DefaultAgent):
                         "category": fb_decision.category,
                         "prev_signature": fb_decision.prev_signature,
                         "current_signature": fb_decision.current_signature,
+                        "workspace_revision": fb_decision.workspace_revision,
+                        "content_fingerprint": fb_decision.content_fingerprint,
+                        "check_kind": fb_decision.check_kind,
                     },
                 )
             self.emit_event(
@@ -1736,6 +1750,8 @@ class PatchCraftAgent(DefaultAgent):
             restore_ctx(state.context_state)
         if isinstance(state.context_state, dict) and "budget_monitor" in state.context_state:
             self.budget_monitor.restore_state(state.context_state.get("budget_monitor"))
+        if isinstance(state.context_state, dict) and "feedback_advisor" in state.context_state:
+            self.feedback_advisor.restore_state(state.context_state.get("feedback_advisor"))
         if isinstance(state.context_state, dict) and "execution_plan" in state.context_state:
             self.plan_manager.restore_state(state.context_state.get("execution_plan"))
         self.metrics = state.metrics.model_copy(deep=True)

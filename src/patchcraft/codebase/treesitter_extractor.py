@@ -1,8 +1,43 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from patchcraft.codebase.models import FileOutline, SymbolDef
+
+_JAVA_TX_ANNOTATION_RE = re.compile(r"@Transactional(?:\(([^)]*)\))?")
+_JAVA_VISIBILITY_RE = re.compile(r"\b(public|protected|private)\b")
+_JAVA_REPO_WRITE_RE = re.compile(
+    r"\b([a-zA-Z_][a-zA-Z0-9_]*(?:Repo|Repository|Dao|Mapper)\.[a-zA-Z_][a-zA-Z0-9_]*)\s*\("
+)
+_JAVA_SELF_CALL_RE = re.compile(r"\bthis\.([a-zA-Z_][a-zA-Z0-9_]*)\s*\(")
+
+
+def _extract_java_tx_summary(node_text: str, *, include_writes: bool = False) -> str:
+    """D4 minimal Java transaction boundary summary directly grounded in AST source text."""
+    parts: list[str] = []
+    header = node_text.split("{", 1)[0]
+    tx_m = _JAVA_TX_ANNOTATION_RE.search(header)
+    if tx_m:
+        args = " ".join((tx_m.group(1) or "").split())
+        parts.append(f"@Transactional({args})" if args else "@Transactional")
+        vis_m = _JAVA_VISIBILITY_RE.search(header)
+        if vis_m and vis_m.group(1) != "public":
+            parts.append(f"visibility={vis_m.group(1)}[non-proxyable]")
+    if include_writes and "{" in node_text:
+        body = node_text.split("{", 1)[1]
+        writes: list[str] = []
+        for wm in _JAVA_REPO_WRITE_RE.finditer(body):
+            call = wm.group(1)
+            if call not in writes:
+                writes.append(call)
+        if writes:
+            parts.append("writes=" + ",".join(writes[:4]))
+        if tx_m:
+            self_calls = list(dict.fromkeys(_JAVA_SELF_CALL_RE.findall(body)))
+            if self_calls:
+                parts.append("self_call=" + ",".join(self_calls[:2]))
+    return f" [{'; '.join(parts)}]" if parts else ""
 
 _LANGUAGE_CACHE: dict[str, Any] = {}
 
@@ -86,8 +121,12 @@ def _walk_java(node: Any, src: bytes, outline: FileOutline, current_type: str | 
         if name_node is not None:
             name = _node_text(src, name_node)
             kind = ntype.replace("_declaration", "")
-            header = _node_text(src, node).split("{", 1)[0]
+            full_text = _node_text(src, node)
+            header = full_text.split("{", 1)[0]
             sig = " ".join(header.split())[:120]
+            tx_tag = _extract_java_tx_summary(full_text, include_writes=False)
+            if tx_tag and "@Transactional" not in sig:
+                sig = f"{sig}{tx_tag}"
             outline.symbols.append(
                 SymbolDef(
                     kind=kind,
@@ -110,7 +149,8 @@ def _walk_java(node: Any, src: bytes, outline: FileOutline, current_type: str | 
             mname = _node_text(src, name_node)
             params = " ".join(_node_text(src, params_node).split())[:80] if params_node else "()"
             ret = " ".join(_node_text(src, ret_node).split()) if ret_node else ""
-            sig = f"{ret} {mname}{params}".strip()
+            tx_tag = _extract_java_tx_summary(_node_text(src, node), include_writes=True)
+            sig = f"{ret} {mname}{params}{tx_tag}".strip()
             outline.symbols.append(
                 SymbolDef(
                     kind="method",

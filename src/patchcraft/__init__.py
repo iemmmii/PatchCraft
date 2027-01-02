@@ -87,46 +87,62 @@ from patchcraft.environments import (
     LocalWorkspaceEnvironment,
     WorktreeSession,
 )
-from patchcraft.eval import (
-    DEFAULT_ABLATION_PROFILES,
-    AblationEvalRunner,
-    AblationProfile,
-    BenchmarkEntry,
-    BottleneckReport,
-    EvalDashboardGenerator,
-    EvalGateThresholds,
-    EvalLeaderboardAggregator,
-    EvalLeaderboardReport,
-    EvalRunAuditItem,
-    EvalSuiteAuditor,
-    EvalSuiteAuditReport,
-    EvalTask,
+from patchcraft.verification import (
     HoldoutPatchVerifier,
     PatchVerificationResult,
-    ProfileEvalSummary,
-    RecordedTrajectoryModel,
-    RegressionGatePolicy,
-    RegressionGateReport,
-    RegressionViolation,
-    ReplayReport,
-    RunComparator,
-    RunComparisonReport,
-    RunSnapshot,
-    SweBenchInstance,
-    SweBenchInstanceResult,
-    SweBenchLiteRunner,
-    SweBenchProfileSummary,
-    SweBenchRunSummary,
-    TaskEvalResult,
-    TrajectoryBottleneckAnalyzer,
-    TrajectoryRegressionGate,
-    TrajectoryReplayVerifier,
-    load_swebench_instances,
-    load_swebench_jsonl,
-    render_ablation_markdown,
-    summarize_profile,
-    write_swebench_predictions,
 )
+
+# W1-7: Lazy-load `patchcraft.eval` exports via PEP 562 __getattr__ so normal runtime
+# `import patchcraft` never eagerly loads offline benchmark/eval modules.
+_LAZY_EVAL_EXPORTS: frozenset[str] = frozenset({
+    "DEFAULT_ABLATION_PROFILES",
+    "AblationEvalRunner",
+    "AblationProfile",
+    "BenchmarkEntry",
+    "BottleneckReport",
+    "EvalDashboardGenerator",
+    "EvalGateThresholds",
+    "EvalLeaderboardAggregator",
+    "EvalLeaderboardReport",
+    "EvalRunAuditItem",
+    "EvalSuiteAuditReport",
+    "EvalSuiteAuditor",
+    "EvalTask",
+    "ProfileEvalSummary",
+    "RecordedTrajectoryModel",
+    "RegressionGatePolicy",
+    "RegressionGateReport",
+    "RegressionViolation",
+    "ReplayReport",
+    "RunComparator",
+    "RunComparisonReport",
+    "RunSnapshot",
+    "SweBenchInstance",
+    "SweBenchInstanceResult",
+    "SweBenchLiteRunner",
+    "SweBenchProfileSummary",
+    "SweBenchRunSummary",
+    "TaskEvalResult",
+    "TrajectoryBottleneckAnalyzer",
+    "TrajectoryRegressionGate",
+    "TrajectoryReplayVerifier",
+    "load_swebench_instances",
+    "load_swebench_jsonl",
+    "render_ablation_markdown",
+    "summarize_profile",
+    "write_swebench_predictions",
+})
+
+
+def __getattr__(name: str):
+    if name in _LAZY_EVAL_EXPORTS:
+        import importlib
+
+        eval_mod = importlib.import_module("patchcraft.eval")
+        val = getattr(eval_mod, name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module 'patchcraft' has no attribute {name!r}")
 from patchcraft.guards import (
     ApiBreakingChangeDetector,
     BreakingChangeFinding,

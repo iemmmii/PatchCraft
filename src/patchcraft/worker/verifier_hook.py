@@ -150,17 +150,32 @@ def run_default_patch_verification(
     repo_path: Path | str,
     *,
     timeout_sec: int = 120,
+    isolation_policy: str = "TRUSTED_LOCAL",
+    container_runner: Any | None = None,
 ) -> dict[str, Any]:
-    """Verify `export_res` on an isolated worktree checked out at `export_res.base_commit`."""
+    """Verify `export_res` on an isolated worktree checked out at `export_res.base_commit`.
+
+    Supports explicit isolation modes (WAVE1_REVIEW §3 D6 / F39):
+      - `TRUSTED_LOCAL`: clean detached Git worktree on local host (trusted developer / CI repos).
+      - `CONTAINER`: requires an isolated container runner; fails closed BEFORE any local shell
+        execution if no container runner is available (never silently falls back to host shell).
+      - `DISABLED`: verification explicitly disabled; never certifies STRICT_TESTS.
+    """
     ver_cfg = cmd.verification
     verify_cmd = (ver_cfg.verify_command or "").strip() if ver_cfg else ""
     regr_cmd = (ver_cfg.regression_command or "").strip() if ver_cfg else ""
     base_commit = export_res.base_commit
     env_label = f"python-{sys.version_info.major}.{sys.version_info.minor}/{platform.system()}"
-    isolation_mode = "git_worktree_local"
+    norm_iso_policy = (isolation_policy or "TRUSTED_LOCAL").strip().upper()
+    isolation_mode = (
+        "docker_container"
+        if norm_iso_policy == "CONTAINER"
+        else ("disabled" if norm_iso_policy == "DISABLED" else "git_worktree_local")
+    )
 
     def _base_report(**fields: Any) -> dict[str, Any]:
         payload: dict[str, Any] = {
+            "schema_version": "1.0",
             "base_commit": base_commit,
             "patch_sha256": export_res.sha256,
             "verify_command": verify_cmd,
@@ -171,6 +186,27 @@ def run_default_patch_verification(
         }
         payload.update(fields)
         return payload
+
+    if norm_iso_policy == "DISABLED":
+        return _base_report(
+            verified=False,
+            baseline_reproduced=False,
+            outcome_category="ENV_ERROR",
+            repair_verdict="VERIFICATION_FAILED",
+            error="Verification isolation policy is DISABLED; independent verification was not run.",
+        )
+
+    if norm_iso_policy == "CONTAINER" and container_runner is None:
+        return _base_report(
+            verified=False,
+            baseline_reproduced=False,
+            outcome_category="ENV_ERROR",
+            repair_verdict="VERIFICATION_FAILED",
+            error=(
+                "CONTAINER verification isolation is required but no isolated container runner is available; "
+                "refusing local host fallback (F39)."
+            ),
+        )
 
     if not verify_cmd:
         return _base_report(
@@ -231,7 +267,12 @@ def run_default_patch_verification(
             )
 
         try:
-            pre_rc, pre_out = _run_shell_command(verify_cmd, cwd=clean_wt, timeout_sec=timeout_sec)
+            def _exec_check(command_str: str) -> tuple[int, str]:
+                if norm_iso_policy == "CONTAINER" and callable(container_runner):
+                    return container_runner(command_str, clean_wt, timeout_sec)
+                return _run_shell_command(command_str, cwd=clean_wt, timeout_sec=timeout_sec)
+
+            pre_rc, pre_out = _exec_check(verify_cmd)
             pre_env_err = _classify_run_env_error(pre_rc, pre_out)
 
             # 1. Empty diff path: check env errors, and ALWAYS run mandatory regression_command before ALREADY_RESOLVED (F26)
@@ -251,7 +292,7 @@ def run_default_patch_verification(
                     regr_rc: int | None = None
                     regr_out = ""
                     if regr_cmd:
-                        regr_rc, regr_out = _run_shell_command(regr_cmd, cwd=clean_wt, timeout_sec=timeout_sec)
+                        regr_rc, regr_out = _exec_check(regr_cmd)
                         regr_env_err = _classify_run_env_error(regr_rc, regr_out)
                         if regr_env_err:
                             return _base_report(
@@ -341,7 +382,7 @@ def run_default_patch_verification(
                     error=f"git apply failed on clean base_commit {base_commit}: {apply_err[:300]}",
                 )
 
-            post_rc, post_out = _run_shell_command(verify_cmd, cwd=clean_wt, timeout_sec=timeout_sec)
+            post_rc, post_out = _exec_check(verify_cmd)
             post_env_err = _classify_run_env_error(post_rc, post_out)
             if post_env_err:
                 return _base_report(
@@ -369,7 +410,7 @@ def run_default_patch_verification(
             regr_rc = None
             regr_out = ""
             if regr_cmd:
-                regr_rc, regr_out = _run_shell_command(regr_cmd, cwd=clean_wt, timeout_sec=timeout_sec)
+                regr_rc, regr_out = _exec_check(regr_cmd)
                 regr_env_err = _classify_run_env_error(regr_rc, regr_out)
                 if regr_env_err:
                     return _base_report(

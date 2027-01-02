@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0",
+  "task_id": "task_191a25ff43b2",
+  "revision_id": null,
+  "verification_run_id": "vrun_fc854fc1c9d6",
+  "base_commit": "22c0aff48ec0ff3ace50f31901c386192484f3ea",
+  "patch_sha256": "c8774802b0a204ab764bbc1271627cadd96d8310d12130741ae0384a1ed4fdd5",
+  "verified": true,
+  "already_resolved": false,
+  "baseline_reproduced": true,
+  "outcome_category": "VERIFIED_FIX",
+  "repair_verdict": "VERIFIED",
+  "verify_command": "mvn -o -q test -Dtest=OrderCancelSequentialAndRollbackTest",
+  "regression_command": "mvn -o -q test -Dtest=OrderCancelMultiTxConcurrencyTest",
+  "pre_test_exit_code": 1,
+  "post_test_exit_code": 0,
+  "regression_exit_code": 0,
+  "isolation_mode": "git_worktree_local",
+  "environment": "python-3.13/Windows",
+  "verifier_version": "1.1",
+  "error": ""
+}

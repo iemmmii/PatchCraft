@@ -1,0 +1,50 @@
+diff --git a/src/main/java/com/commerce/service/OrderCancelService.java b/src/main/java/com/commerce/service/OrderCancelService.java
+index 06a85cd..29d6366 100644
+--- a/src/main/java/com/commerce/service/OrderCancelService.java
++++ b/src/main/java/com/commerce/service/OrderCancelService.java
+@@ -31,25 +31,29 @@ public class OrderCancelService {
+         return cancelOrderWithHook(orderId, null);
+     }
+ 
+-    @Transactional
++    @Transactional(rollbackFor = Exception.class)
+     public boolean cancelOrderWithHook(String orderId, Runnable midTxHook) {
+-        OrderEntity order = orderRepo.findById(orderId)
+-                .orElseThrow(() -> new IllegalArgumentException("Order not found: " + orderId));
+-        if (order.getStatus() == OrderEntity.Status.CANCELLED) {
+-            return false;
+-        }
+-        if (midTxHook != null) {
+-            midTxHook.run();
+-        }
+-        order.setStatus(OrderEntity.Status.CANCELLED);
+-        order.setCancelCount(order.getCancelCount() + 1);
+-        orderRepo.saveAndFlush(order);
+-
+-        InventoryEntity inv = inventoryRepo.findById(order.getSku()).orElse(null);
+-        if (inv != null) {
++        synchronized (this) {
++            OrderEntity order = orderRepo.findById(orderId)
++                    .orElseThrow(() -> new IllegalArgumentException("Order not found: " + orderId));
++            if (order.getStatus() == OrderEntity.Status.CANCELLED) {
++                return false;
++            }
++            if (order.getStatus() == OrderEntity.Status.SHIPPED) {
++                throw new IllegalStateException("Cannot cancel shipped order: " + orderId);
++            }
++            if (midTxHook != null) {
++                midTxHook.run();
++            }
++            InventoryEntity inv = inventoryRepo.findById(order.getSku())
++                    .orElseThrow(() -> new IllegalArgumentException("Inventory not found for SKU: " + order.getSku()));
+             inv.setAvailableQty(inv.getAvailableQty() + order.getQuantity());
+             inventoryRepo.saveAndFlush(inv);
++
++            order.setStatus(OrderEntity.Status.CANCELLED);
++            order.setCancelCount(order.getCancelCount() + 1);
++            orderRepo.saveAndFlush(order);
++            return true;
+         }
+-        return true;
+     }
+ }

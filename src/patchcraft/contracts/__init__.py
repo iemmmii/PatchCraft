@@ -16,6 +16,7 @@ from patchcraft.contracts.command import (
     TaskCommand,
 )
 from patchcraft.contracts.events import AgentEvent, EventType
+from patchcraft.contracts.verification_report import VerificationReportPayload
 
 __all__ = [
     "AgentEvent",
@@ -33,4 +34,5 @@ __all__ = [
     "TaskStatus",
     "TodoItem",
     "TodoStatus",
+    "VerificationReportPayload",
 ]
