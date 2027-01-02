@@ -18,7 +18,11 @@
     },
     "command_type": {
       "type": "string",
-      "enum": ["START", "RESUME", "CANCEL"]
+      "enum": ["START", "RESUME", "CANCEL", "VERIFY"]
+    },
+    "command_id": {
+      "type": ["string", "null"],
+      "description": "Unique command delivery identifier for duplicate-redelivery fencing (F50)."
     },
     "task_id": {
       "type": "string",
@@ -57,6 +61,30 @@
         "regression_command": { "type": ["string", "null"] }
       },
       "additionalProperties": false
+    },
+    "revision_id": {
+      "type": ["string", "null"],
+      "description": "Pinned RepairRevision ID targeted by VERIFY."
+    },
+    "verification_run_id": {
+      "type": ["string", "null"],
+      "description": "Pinned VerificationRun ID targeted by VERIFY."
+    },
+    "target_patch_sha256": {
+      "type": ["string", "null"],
+      "description": "Exact candidate patch SHA-256 targeted by VERIFY."
+    },
+    "origin_task_id": {
+      "type": ["string", "null"],
+      "description": "Parent task ID when a follow-up execution delivers a new revision for CHANGES_REQUESTED (F41/F42)."
+    },
+    "origin_review_id": {
+      "type": ["string", "null"],
+      "description": "Human review ID that triggered this follow-up execution."
+    },
+    "parent_revision_id": {
+      "type": ["string", "null"],
+      "description": "Parent revision ID (e.g. V1) that this follow-up revision builds upon."
     },
     "problem_statement": {
       "type": ["string", "null"]

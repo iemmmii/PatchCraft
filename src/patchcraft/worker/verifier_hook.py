@@ -18,9 +18,11 @@ from __future__ import annotations
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -115,8 +117,137 @@ def _classify_run_env_error(returncode: int, output: str) -> str | None:
     return None
 
 
+def is_docker_daemon_available(*, docker_bin: str = "docker", timeout_sec: int = 5) -> bool:
+    """Probe whether a reachable Docker Engine daemon is running for isolated container verification (F55)."""
+    try:
+        proc = subprocess.run(
+            [docker_bin, "info", "--format", "{{.ServerVersion}}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+            check=False,
+        )
+        return proc.returncode == 0 and bool(proc.stdout.strip())
+    except Exception:
+        return False
+
+
+class DockerContainerVerificationRunner:
+    """Minimal hardened Docker container runner for isolated patch verification (WAVE2_REVIEW §4.2, F55).
+
+    Mounts the detached clean worktree into `/workspace`, disables network (`--network none`),
+    drops Linux capabilities (`--cap-drop ALL`), blocks privilege escalation (`--security-opt no-new-privileges`),
+    enforces bounded timeout, and guarantees container cleanup via `docker rm -f` on timeout/exit.
+    """
+
+    def __init__(
+        self,
+        image: str = "python:3.12-slim",
+        *,
+        docker_bin: str = "docker",
+        cpus: str = "1.0",
+        memory: str = "1024m",
+        pids_limit: int = 256,
+        network_mode: str = "none",
+        extra_env: dict[str, str] | None = None,
+        subprocess_runner: Any | None = None,
+    ) -> None:
+        self.image = image
+        self.docker_bin = docker_bin
+        self.cpus = cpus
+        self.memory = memory
+        self.pids_limit = max(32, int(pids_limit))
+        self.network_mode = network_mode
+        self.extra_env = dict(extra_env or {})
+        self._runner = subprocess_runner or subprocess.run
+        self.last_container_name: str = ""
+        self.commands_executed: list[list[str]] = []
+        self.cleanup_calls: list[str] = []
+
+    def build_docker_args(self, command_str: str, worktree_dir: Path, container_name: str) -> list[str]:
+        mount_src = str(Path(worktree_dir).resolve())
+        args = [
+            self.docker_bin,
+            "run",
+            "--rm",
+            "--name",
+            container_name,
+            "--network",
+            self.network_mode,
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--cpus",
+            self.cpus,
+            "--memory",
+            self.memory,
+            "--pids-limit",
+            str(self.pids_limit),
+            "--label",
+            "managed-by=patchcraft-verifier",
+            "-v",
+            f"{mount_src}:/workspace",
+            "-w",
+            "/workspace",
+        ]
+        merged_env = {"PYTHONDONTWRITEBYTECODE": "1", **self.extra_env}
+        for k, v in sorted(merged_env.items()):
+            args.extend(["-e", f"{k}={v}"])
+        args.extend([self.image, "sh", "-c", command_str])
+        return args
+
+    def __call__(self, command_str: str, worktree_dir: Path, timeout_sec: int = 120) -> tuple[int, str]:
+        container_name = f"pc-verify-{uuid.uuid4().hex[:12]}"
+        self.last_container_name = container_name
+        args = self.build_docker_args(command_str, worktree_dir, container_name)
+        self.commands_executed.append(list(args))
+        try:
+            proc = self._runner(
+                args,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_sec,
+                check=False,
+            )
+            out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()
+            return int(proc.returncode), out[-2000:]
+        except subprocess.TimeoutExpired:
+            self.cleanup_calls.append(container_name)
+            try:
+                self._runner(
+                    [self.docker_bin, "rm", "-f", container_name],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+            except Exception:
+                pass
+            return 124, f"Container verification command timed out after {timeout_sec}s: {command_str}"
+        except FileNotFoundError:
+            return 127, f"Docker binary '{self.docker_bin}' not found for container verification."
+
+
+def _purge_python_bytecode(root: Path) -> None:
+    """Remove pre-patch __pycache__/*.pyc so same-second equal-size edits never load stale bytecode."""
+    for pycache in root.rglob("__pycache__"):
+        if pycache.is_dir():
+            shutil.rmtree(pycache, ignore_errors=True)
+    for pyc in root.rglob("*.pyc"):
+        try:
+            pyc.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _run_shell_command(command: str, *, cwd: Path, timeout_sec: int = 120) -> tuple[int, str]:
     env = dict(os.environ)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     scripts_dir = str(Path(sys.executable).resolve().parent)
     env["PATH"] = f"{scripts_dir}{os.pathsep}{env.get('PATH', '')}"
     src_dir = cwd / "src"
@@ -165,8 +296,12 @@ def run_default_patch_verification(
     verify_cmd = (ver_cfg.verify_command or "").strip() if ver_cfg else ""
     regr_cmd = (ver_cfg.regression_command or "").strip() if ver_cfg else ""
     base_commit = export_res.base_commit
-    env_label = f"python-{sys.version_info.major}.{sys.version_info.minor}/{platform.system()}"
     norm_iso_policy = (isolation_policy or "TRUSTED_LOCAL").strip().upper()
+    if norm_iso_policy == "CONTAINER" and container_runner is not None:
+        container_img = getattr(container_runner, "image", "isolated-container")
+        env_label = f"container:{container_img}/python-{sys.version_info.major}.{sys.version_info.minor}"
+    else:
+        env_label = f"python-{sys.version_info.major}.{sys.version_info.minor}/{platform.system()}"
     isolation_mode = (
         "docker_container"
         if norm_iso_policy == "CONTAINER"
@@ -382,6 +517,7 @@ def run_default_patch_verification(
                     error=f"git apply failed on clean base_commit {base_commit}: {apply_err[:300]}",
                 )
 
+            _purge_python_bytecode(clean_wt)
             post_rc, post_out = _exec_check(verify_cmd)
             post_env_err = _classify_run_env_error(post_rc, post_out)
             if post_env_err:

@@ -70,6 +70,20 @@ def test_task_command_matches_shared_json_schema() -> None:
     )
     validator.validate(resume_cmd.model_dump(mode="json"))
 
+    verify_cmd = TaskCommand(
+        command_type=CommandType.VERIFY,
+        command_id="cmd_verify_001",
+        task_id="task_001",
+        tenant_id="tenant_42",
+        repo_path="/workspace",
+        base_commit="abc1234",
+        revision_id="revp_001",
+        verification_run_id="vrun_001",
+        target_patch_sha256="a" * 64,
+        llm_config=None,
+    )
+    validator.validate(verify_cmd.model_dump(mode="json"))
+
 
 def test_agent_event_matches_shared_json_schema() -> None:
     validator = _load_validator("agent_event.schema.json")

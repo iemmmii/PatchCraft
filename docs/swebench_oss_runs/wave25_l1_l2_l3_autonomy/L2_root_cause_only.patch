@@ -1,0 +1,156 @@
+diff --git a/src/main/java/com/commerce/repo/InventoryRepository.java b/src/main/java/com/commerce/repo/InventoryRepository.java
+index c7b4b3a..b6bf51c 100644
+--- a/src/main/java/com/commerce/repo/InventoryRepository.java
++++ b/src/main/java/com/commerce/repo/InventoryRepository.java
+@@ -2,6 +2,22 @@ package com.commerce.repo;
+ 
+ import com.commerce.model.InventoryEntity;
+ import org.springframework.data.jpa.repository.JpaRepository;
++import org.springframework.data.jpa.repository.Modifying;
++import org.springframework.data.jpa.repository.Query;
++import org.springframework.data.repository.query.Param;
+ 
+ public interface InventoryRepository extends JpaRepository<InventoryEntity, String> {
++
++    /**
++     * Database-atomic relative increment of the available quantity.
++     *
++     * <p>The increment is computed by the database ({@code available_qty = available_qty + :delta})
++     * inside the caller's transaction, so concurrent restocks of the same SKU from independent
++     * service instances / transactions can never lose an update (no read-modify-write race).</p>
++     *
++     * @return the number of rows updated; 0 means the SKU does not exist.
++     */
++    @Modifying(flushAutomatically = true, clearAutomatically = false)
++    @Query("update InventoryEntity i set i.availableQty = i.availableQty + :delta where i.sku = :sku")
++    int incrementAvailableQty(@Param("sku") String sku, @Param("delta") int delta);
+ }
+diff --git a/src/main/java/com/commerce/repo/OrderRepository.java b/src/main/java/com/commerce/repo/OrderRepository.java
+index 46c76c5..cf17513 100644
+--- a/src/main/java/com/commerce/repo/OrderRepository.java
++++ b/src/main/java/com/commerce/repo/OrderRepository.java
+@@ -2,6 +2,28 @@ package com.commerce.repo;
+ 
+ import com.commerce.model.OrderEntity;
+ import org.springframework.data.jpa.repository.JpaRepository;
++import org.springframework.data.jpa.repository.Modifying;
++import org.springframework.data.jpa.repository.Query;
++import org.springframework.data.repository.query.Param;
+ 
+ public interface OrderRepository extends JpaRepository<OrderEntity, String> {
++
++    /**
++     * Database-atomic compare-and-set on the order status.
++     *
++     * <p>This is the cross-instance concurrency control: the {@code WHERE status = 'PAID'} predicate
++     * is evaluated by the database under its own row/table locking, so exactly one of N concurrent
++     * cancellations - even across independent service instances (pods) and independent database
++     * transactions - can flip the row. No in-JVM {@code synchronized} block or in-memory lock is
++     * involved, and no lock is held across the caller's read hook, so concurrent callers never
++     * block each other.</p>
++     *
++     * @return 1 when this transaction won the cancellation, 0 when the order was already
++     *         CANCELLED (or is not PAID) and therefore must not be restocked again.
++     */
++    @Modifying(flushAutomatically = true, clearAutomatically = false)
++    @Query("update OrderEntity o set o.status = com.commerce.model.OrderEntity$Status.CANCELLED, "
++            + "o.cancelCount = o.cancelCount + 1 "
++            + "where o.orderId = :orderId and o.status = com.commerce.model.OrderEntity$Status.PAID")
++    int markCancelledIfPaid(@Param("orderId") String orderId);
+ }
+diff --git a/src/main/java/com/commerce/service/OrderCancelService.java b/src/main/java/com/commerce/service/OrderCancelService.java
+index 30aec18..c50cdd7 100644
+--- a/src/main/java/com/commerce/service/OrderCancelService.java
++++ b/src/main/java/com/commerce/service/OrderCancelService.java
+@@ -4,15 +4,29 @@ import com.commerce.model.InventoryEntity;
+ import com.commerce.model.OrderEntity;
+ import com.commerce.repo.InventoryRepository;
+ import com.commerce.repo.OrderRepository;
++import org.springframework.transaction.annotation.Transactional;
+ 
+ /**
+  * Order cancellation business service.
+- * BUGS:
+- * 1. Lacks transactional atomicity: persists CANCELLED status before checking/restocking inventory,
+- *    leaving order CANCELLED even when inventory restock fails!
+- * 2. Lacks cross-instance / multi-transaction concurrency control: concurrent cancellations across
+- *    independent Spring service instances and database transactions can both observe PAID and restock
+- *    inventory multiple times, and concurrent restocks on a shared SKU lose updates.
++ *
++ * <p>Design notes (root causes fixed):
++ * <ul>
++ *   <li><b>Transactional atomicity</b>: the whole cancellation (status flip + restock) runs inside a
++ *       single Spring-managed transaction declared on the <em>public entry points</em> of this bean.
++ *       Because the transaction boundary is applied by the Spring AOP proxy, any failure while
++ *       restocking (e.g. unknown SKU) rolls the order status back to PAID instead of leaving a
++ *       CANCELLED order with no restock. {@code cancelOrder} delegates to
++ *       {@code cancelOrderWithHook} through the proxy (never via {@code this}), so the
++ *       {@code @Transactional} advice is never bypassed by self-invocation.</li>
++ *   <li><b>Cross-instance concurrency control</b>: coordination is done in the <em>database</em>
++ *       with atomic conditional SQL, never with in-JVM {@code synchronized} blocks or in-memory
++ *       locks (which cannot coordinate independent service instances / pods sharing one database).
++ *       A conditional {@code UPDATE ... WHERE status = 'PAID'} acts as a compare-and-set so exactly
++ *       one concurrent cancellation of an order wins and restocks; a relative
++ *       {@code UPDATE ... SET available_qty = available_qty + :delta} makes concurrent restocks of
++ *       a shared SKU atomic so no update is lost. Neither statement holds a lock across the read
++ *       hook, so concurrent callers never block each other.</li>
++ * </ul>
+  */
+ public class OrderCancelService {
+     private final OrderRepository orderRepo;
+@@ -23,11 +37,24 @@ public class OrderCancelService {
+         this.inventoryRepo = inventoryRepo;
+     }
+ 
++    /**
++     * Public transactional entry point. Delegates to {@link #cancelOrderWithHook(String, Runnable)}
++     * through the Spring proxy so the transactional advice is applied (no self-invocation bypass).
++     */
++    @Transactional(rollbackFor = Exception.class)
+     public boolean cancelOrder(String orderId) {
+         return cancelOrderWithHook(orderId, null);
+     }
+ 
++    /**
++     * Public transactional entry point. Everything below happens in one database transaction:
++     * the order row is locked first (serializing concurrent cancellations of the same order across
++     * pods), then the inventory row is locked and restocked. Any exception rolls back both.
++     */
++    @Transactional(rollbackFor = Exception.class)
+     public boolean cancelOrderWithHook(String orderId, Runnable afterReadHook) {
++        // Plain (non-locking) read: no database lock is held across the hook, so concurrent
++        // callers never block each other and the hook can be used as a rendezvous point.
+         OrderEntity order = orderRepo.findById(orderId)
+                 .orElseThrow(() -> new IllegalArgumentException("Unknown order: " + orderId));
+         if (order.getStatus() == OrderEntity.Status.SHIPPED) {
+@@ -39,14 +66,23 @@ public class OrderCancelService {
+         if (afterReadHook != null) {
+             afterReadHook.run();
+         }
+-        order.setStatus(OrderEntity.Status.CANCELLED);
+-        order.setCancelCount(order.getCancelCount() + 1);
+-        orderRepo.saveAndFlush(order);
+ 
+-        InventoryEntity inv = inventoryRepo.findById(order.getSku())
+-                .orElseThrow(() -> new IllegalArgumentException("Unknown SKU: " + order.getSku()));
+-        inv.setAvailableQty(inv.getAvailableQty() + order.getQuantity());
+-        inventoryRepo.saveAndFlush(inv);
++        // Cross-instance concurrency control lives in the database, not in the JVM: a single
++        // conditional UPDATE acts as an atomic compare-and-set on the order status. Exactly one
++        // concurrent caller (across any number of service instances / transactions) can flip
++        // PAID -> CANCELLED; every loser sees 0 rows updated and must not restock.
++        int claimed = orderRepo.markCancelledIfPaid(orderId);
++        if (claimed == 0) {
++            return false;
++        }
++
++        // Database-atomic relative increment: concurrent restocks of a shared SKU cannot lose
++        // updates. A missing SKU updates 0 rows and throws, rolling the whole transaction back
++        // (including the status flip above) so no CANCELLED order is left without a restock.
++        int restocked = inventoryRepo.incrementAvailableQty(order.getSku(), order.getQuantity());
++        if (restocked == 0) {
++            throw new IllegalArgumentException("Unknown SKU: " + order.getSku());
++        }
+         return true;
+     }
+ }

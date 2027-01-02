@@ -24,7 +24,7 @@ from patchcraft.environments.patch_export import (
     export_git_patch,
     verify_commit_exists,
 )
-from patchcraft.sinks.base import CompositeEventSink, EventSink
+from patchcraft.sinks.base import CompositeEventSink, EventSink, NullEventSink
 from patchcraft.sinks.jsonl import JsonlEventSink
 from patchcraft.sinks.redis_stream import RedisStreamEventSink
 from patchcraft.worker.verifier_hook import run_default_patch_verification
@@ -57,12 +57,19 @@ return redis.call('XACK', KEYS[1], ARGV[1], ARGV[3])
 
 DEFAULT_CLOUD_SYSTEM_TEMPLATE = """\
 You are PatchCraft, an autonomous software engineering agent managed by CraftRuntime.
-Inspect the codebase carefully, make minimal well-tested edits, verify all tests pass, and submit via:
+Built-in virtual commands (emit as a standalone single-line command inside your bash block without `cd` or chaining):
+- View file lines: `patchcraft-view {"path": "relative/path.java", "start_line": 1, "end_line": 200}`
+- Edit file safely: `patchcraft-edit {"path": "relative/path.java", "old_str": "exact old text", "new_str": "new text"}`
+- Atomic multi-file edit: `patchcraft-apply-batch {"edits": [{"path": "...", "old_str": "...", "new_str": "..."}]}`
+- Create file: `patchcraft-create-file {"path": "relative/path.java", "content": "..."}`
+Run project build/test commands directly (avoid piping test commands through `tail`/`more`/`Select-Object` so exit codes stay accurate).
+Inspect the codebase carefully, make minimal well-tested edits, NEVER modify acceptance tests under `src/test/`, verify all tests pass, and submit via:
 echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\
 """
 
 DEFAULT_CLOUD_INSTANCE_TEMPLATE = """\
-Resolve the following software engineering issue inside {{ cwd }}:
+Your working directory is ALREADY `{{ cwd }}` (do NOT prefix commands with `cd`).
+Resolve the following software engineering issue:
 
 <task>
 {{ task }}
@@ -105,6 +112,7 @@ class PatchCraftRedisWorker:
         lease_claim_backoff_s: float = 0.2,
         enable_default_verifier: bool = True,
         verification_isolation_policy: str = "TRUSTED_LOCAL",
+        verification_container_runner: Any | None = None,
         local_archive_dir: Path | str | None = None,
         model_factory: Callable[[TaskCommand], Any] | None = None,
         fast_model_factory: Callable[[TaskCommand], Any] | None = None,
@@ -129,6 +137,7 @@ class PatchCraftRedisWorker:
         self.lease_claim_backoff_s = max(0.01, float(lease_claim_backoff_s))
         self.enable_default_verifier = bool(enable_default_verifier)
         self.verification_isolation_policy = str(verification_isolation_policy or "TRUSTED_LOCAL").strip().upper()
+        self._verification_container_runner = verification_container_runner
         self._reclaim_cursor: str = "0-0"
         self._state_lock = threading.Lock()
         self._active_task_ids: set[str] = set()
@@ -216,13 +225,32 @@ class PatchCraftRedisWorker:
         )
 
     def _build_event_sink(self, task_id: str) -> EventSink:
-        redis_sink = RedisStreamEventSink(self._redis)
-        if self.local_archive_dir is None:
-            return redis_sink
-        return CompositeEventSink([redis_sink, JsonlEventSink(self.local_archive_dir / f"{task_id}.jsonl")])
+        sinks: list[EventSink] = []
+        if self._redis is not None:
+            sinks.append(RedisStreamEventSink(self._redis))
+        elif hasattr(self._checkpoint_store, "push_event"):
+            store = self._checkpoint_store
 
-    def _acquire_execution_lease_strict(self, task_id: str) -> tuple[int | None, int]:
-        """Fail-closed lease acquisition (P0 #2.3): never execute LLM/repo mutations without valid ownership."""
+            class _HttpPushEventSink(EventSink):
+                def emit(self, event: Any) -> None:
+                    store.push_event(event.task_id, event.model_dump_json())
+
+            sinks.append(_HttpPushEventSink())
+        if self.local_archive_dir is not None:
+            sinks.append(JsonlEventSink(self.local_archive_dir / f"{task_id}.jsonl"))
+        if len(sinks) == 1:
+            return sinks[0]
+        if sinks:
+            return CompositeEventSink(sinks)
+        return NullEventSink()
+
+    def _acquire_execution_lease_strict(
+        self,
+        task_id: str,
+        *,
+        command_id: str | None = None,
+    ) -> tuple[int | None, int]:
+        """Fail-closed lease acquisition (P0 #2.3 & F50): never execute LLM/repo mutations without valid ownership."""
         if not self.require_execution_lease or not hasattr(self._checkpoint_store, "claim_execution_lease"):
             return None, 0
 
@@ -230,7 +258,16 @@ class PatchCraftRedisWorker:
         last_exc: Exception | None = None
         for attempt in range(1, attempts + 1):
             try:
-                epoch = int(self._checkpoint_store.claim_execution_lease(task_id, self.consumer_name))
+                try:
+                    epoch = int(
+                        self._checkpoint_store.claim_execution_lease(
+                            task_id, self.consumer_name, command_id=command_id
+                        )
+                    )
+                except TypeError as type_exc:
+                    if "command_id" not in str(type_exc):
+                        raise
+                    epoch = int(self._checkpoint_store.claim_execution_lease(task_id, self.consumer_name))
                 last_seq = (
                     int(self._checkpoint_store.get_claimed_last_seq_id(task_id))
                     if hasattr(self._checkpoint_store, "get_claimed_last_seq_id")
@@ -312,8 +349,9 @@ class PatchCraftRedisWorker:
             and (Path(local_repo) / ".git").exists()
         ):
             iso_policy = self.verification_isolation_policy
+            container_runner = self._verification_container_runner
             return lambda c, exp: run_default_patch_verification(
-                c, exp, local_repo, isolation_policy=iso_policy, container_runner=None
+                c, exp, local_repo, isolation_policy=iso_policy, container_runner=container_runner
             )
         return None
 
@@ -557,22 +595,233 @@ class PatchCraftRedisWorker:
             "verdict_reason": verdict_reason,
         }
 
+    def _handle_verify_command(
+        self,
+        cmd: TaskCommand,
+        *,
+        lease_lost: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Execute a zero-LLM pinned VERIFY command (WAVE2_REVIEW §3.1 & F43).
+
+        NEVER instantiates a model or enters the Agent reasoning loop:
+        1. Transitions the pinned VerificationRun PENDING -> RUNNING.
+        2. Downloads the exact pinned Revision patch and verifies SHA-256 integrity.
+        3. Runs the clean-base verifier (local worktree or Docker container) without mutating the patch.
+        4. Submits the structured VerificationReportPayload bound to `verification_run_id`,
+           or explicitly fails the run on error/timeout so runs NEVER hang in PENDING.
+        """
+        import hashlib
+
+        run_id = (cmd.verification_run_id or "").strip()
+        rev_id = (cmd.revision_id or "").strip()
+        target_sha = (cmd.target_patch_sha256 or "").strip()
+        base_commit = (cmd.base_commit or "").strip() or "HEAD"
+        local_repo = cmd.repo_path if cmd.repo_path and Path(cmd.repo_path).is_dir() else None
+
+        if lease_lost is not None and lease_lost.is_set():
+            return {"exit_status": "LeaseLost", "task_id": cmd.task_id, "llm_calls": 0}
+
+        if not run_id:
+            return {
+                "exit_status": "VerifyInvalidCommand",
+                "task_id": cmd.task_id,
+                "error": "VERIFY command missing verification_run_id",
+                "llm_calls": 0,
+            }
+
+        def _fail_run(category: str, message: str) -> dict[str, Any]:
+            if hasattr(self._checkpoint_store, "fail_verification_run"):
+                try:
+                    self._checkpoint_store.fail_verification_run(
+                        cmd.task_id,
+                        run_id,
+                        worker_id=self.consumer_name,
+                        outcome_category=category,
+                        error_message=message,
+                    )
+                except Exception as exc:
+                    logger.warning("Failed reporting VERIFY failure for %s/%s: %s", cmd.task_id, run_id, exc)
+            return {
+                "exit_status": "VerificationFailed",
+                "task_id": cmd.task_id,
+                "verification_run_id": run_id,
+                "verified": False,
+                "outcome_category": category,
+                "error": message,
+                "llm_calls": 0,
+            }
+
+        if hasattr(self._checkpoint_store, "start_verification_run"):
+            try:
+                self._checkpoint_store.start_verification_run(cmd.task_id, run_id, self.consumer_name)
+            except requests.HTTPError as http_exc:
+                status = getattr(http_exc.response, "status_code", 0) or 0
+                if status in (404, 409):
+                    return {
+                        "exit_status": "VerifyRunSkipped",
+                        "task_id": cmd.task_id,
+                        "verification_run_id": run_id,
+                        "error": f"Control plane rejected run start (HTTP {status})",
+                        "llm_calls": 0,
+                    }
+                return _fail_run("ENV_ERROR", f"Failed starting verification run: {http_exc}")
+            except Exception as exc:
+                return _fail_run("ENV_ERROR", f"Failed starting verification run: {exc}")
+
+        patch_text = ""
+        downloaded_sha = target_sha
+        if rev_id and hasattr(self._checkpoint_store, "download_revision_patch"):
+            try:
+                patch_text, dl_sha, dl_base = self._checkpoint_store.download_revision_patch(cmd.task_id, rev_id)
+                if dl_base:
+                    base_commit = dl_base
+                actual_sha = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
+                if target_sha and actual_sha.lower() != target_sha.lower():
+                    return _fail_run(
+                        "ENV_ERROR",
+                        f"Downloaded revision patch SHA mismatch: expected {target_sha}, got {actual_sha}",
+                    )
+                downloaded_sha = dl_sha or actual_sha
+            except Exception as exc:
+                return _fail_run("ENV_ERROR", f"Failed downloading pinned revision {rev_id}: {exc}")
+
+        verifier_fn = self._resolve_verifier(cmd, local_repo)
+        if verifier_fn is None:
+            return _fail_run(
+                "ENV_ERROR",
+                f"No verifier available for VERIFY run {run_id} (repo_path={cmd.repo_path})",
+            )
+
+        export_res = PatchExportResult(
+            ok=True,
+            patch_text=patch_text,
+            base_commit=base_commit,
+            is_empty=not patch_text.strip(),
+            has_binary=("GIT binary patch" in patch_text),
+            sha256=downloaded_sha,
+        )
+
+        try:
+            ver_res = dict(verifier_fn(cmd, export_res) or {})
+        except Exception as exc:
+            return _fail_run("ENV_ERROR", f"Verifier raised exception during VERIFY run {run_id}: {exc}")
+
+        ver_ok = bool(ver_res.get("verified", False))
+        already_resolved = bool(ver_res.get("already_resolved", False)) and export_res.is_empty and ver_ok
+        repair_verdict = (
+            "ALREADY_RESOLVED"
+            if already_resolved
+            else ("VERIFIED" if ver_ok else str(ver_res.get("repair_verdict") or "VERIFICATION_FAILED"))
+        )
+        default_outcome = (
+            "ALREADY_RESOLVED" if already_resolved else ("VERIFIED_FIX" if ver_ok else "TARGET_TEST_FAILED")
+        )
+        pre_code = ver_res.get("pre_test_exit_code")
+        raw_baseline = ver_res.get("baseline_reproduced")
+        baseline_reproduced = (
+            bool(isinstance(pre_code, int) and pre_code not in (0, 5, 124, 127, 9009))
+            if raw_baseline is None
+            else bool(raw_baseline)
+        )
+
+        from patchcraft.contracts.verification_report import VerificationReportPayload
+
+        report_model = VerificationReportPayload(
+            schema_version="1.0",
+            task_id=cmd.task_id,
+            revision_id=rev_id or ver_res.get("revision_id"),
+            verification_run_id=run_id,
+            base_commit=base_commit,
+            patch_sha256=downloaded_sha or None,
+            verified=ver_ok,
+            already_resolved=already_resolved,
+            baseline_reproduced=baseline_reproduced,
+            outcome_category=str(ver_res.get("outcome_category") or default_outcome),
+            repair_verdict=repair_verdict,
+            verify_command=str(ver_res.get("verify_command") or (cmd.verification.verify_command if cmd.verification else "") or ""),
+            regression_command=str(ver_res.get("regression_command") or (cmd.verification.regression_command if cmd.verification else "") or ""),
+            pre_test_exit_code=pre_code,
+            post_test_exit_code=ver_res.get("post_test_exit_code", ver_res.get("exit_code")),
+            regression_exit_code=ver_res.get("regression_exit_code"),
+            isolation_mode=str(ver_res.get("isolation_mode") or "git_worktree_local"),
+            environment=str(ver_res.get("environment") or ""),
+            verifier_version=str(ver_res.get("verifier_version") or "1.1"),
+            error=str(ver_res.get("error") or ""),
+        )
+        report_json = json.dumps(report_model.model_dump(), indent=2)
+
+        try:
+            if hasattr(self._checkpoint_store, "submit_verification_run_report"):
+                self._checkpoint_store.submit_verification_run_report(
+                    cmd.task_id,
+                    run_id,
+                    report_json,
+                    verified=ver_ok,
+                    base_commit=base_commit,
+                    target_patch_sha256=downloaded_sha or None,
+                    worker_id=self.consumer_name,
+                )
+            elif hasattr(self._checkpoint_store, "upload_artifact"):
+                self._checkpoint_store.upload_artifact(
+                    cmd.task_id,
+                    "VERIFICATION_REPORT",
+                    report_json,
+                    filename="verification.json",
+                    verified=ver_ok,
+                    base_commit=base_commit,
+                    target_patch_sha256=downloaded_sha or None,
+                )
+        except Exception as exc:
+            return _fail_run("ENV_ERROR", f"Failed submitting VERIFY report for run {run_id}: {exc}")
+
+        return {
+            "exit_status": "Verified" if ver_ok else "VerificationFailed",
+            "task_id": cmd.task_id,
+            "revision_id": rev_id,
+            "verification_run_id": run_id,
+            "patch_sha256": downloaded_sha,
+            "verified": ver_ok,
+            "outcome_category": report_model.outcome_category,
+            "llm_calls": 0,
+        }
+
+    def poll_http_commands_once(self, *, limit: int = 1) -> list[dict[str, Any]]:
+        """Poll and execute pending TaskCommands directly via CraftRuntime /internal/commands/poll (Wave 2.5C)."""
+        if self.draining or not hasattr(self._checkpoint_store, "poll_pending_commands"):
+            return []
+        raw_cmds = self._checkpoint_store.poll_pending_commands(limit=limit)
+        results: list[dict[str, Any]] = []
+        for raw in raw_cmds:
+            cmd = TaskCommand.model_validate(raw)
+            try:
+                res = self.handle_command(cmd)
+                results.append(res)
+            except LeaseRejectedTerminalError as term_exc:
+                logger.info("Skipped duplicate/terminal HTTP command %s: %s", cmd.command_id, term_exc)
+                results.append({"exit_status": "LeaseRejected", "task_id": cmd.task_id, "error": str(term_exc)})
+        return results
+
     def handle_command(
         self,
         cmd: TaskCommand,
         *,
         lease_lost: threading.Event | None = None,
     ) -> dict[str, Any]:
-        """Execute a single START, RESUME, or CANCEL TaskCommand statelessly with strict lease fencing."""
+        """Execute a single START, RESUME, VERIFY, or CANCEL TaskCommand statelessly with strict lease fencing."""
         if cmd.command_type == CommandType.CANCEL:
             logger.info("Received CANCEL for task %s", cmd.task_id)
             return {"exit_status": "Cancelled", "task_id": cmd.task_id}
 
+        if cmd.command_type == CommandType.VERIFY:
+            return self._handle_verify_command(cmd, lease_lost=lease_lost)
+
         if lease_lost is not None and lease_lost.is_set():
             return {"exit_status": "LeaseLost", "task_id": cmd.task_id}
 
-        # P0 #2.3: Acquire execution lease BEFORE constructing model/env or executing any step!
-        claimed_epoch, claimed_last_seq = self._acquire_execution_lease_strict(cmd.task_id)
+        # P0 #2.3 & F50: Acquire execution lease BEFORE constructing model/env or executing any step!
+        claimed_epoch, claimed_last_seq = self._acquire_execution_lease_strict(
+            cmd.task_id, command_id=cmd.command_id
+        )
         local_repo = cmd.repo_path if cmd.repo_path and Path(cmd.repo_path).is_dir() else None
         sink = self._build_event_sink(cmd.task_id)
 
@@ -616,8 +865,11 @@ class PatchCraftRedisWorker:
             }
 
         env = self._env_factory(cmd)
+        # Allow env_factory to isolate each task inside its own detached Git worktree (env.cwd or env.config.cwd)
+        env_cwd = getattr(env, "cwd", None) or getattr(getattr(env, "config", None), "cwd", None)
+        work_repo = str(env_cwd) if env_cwd and Path(str(env_cwd)).is_dir() else local_repo
         try:
-            base_commit = self._resolve_immutable_base_commit(cmd, env, local_repo)
+            base_commit = self._resolve_immutable_base_commit(cmd, env, work_repo)
         except BaseCommitUnavailableError as base_exc:
             from patchcraft.contracts.events import AgentEvent
 
@@ -672,22 +924,25 @@ class PatchCraftRedisWorker:
             checkpoint_store=self._checkpoint_store,
             cancellation_checker=_cancel_probe,
             pre_finalize_hook=lambda extra: self._deliver_artifacts_before_finish(
-                cmd, env, local_repo, base_commit, extra, lease_lost
+                cmd, env, work_repo, base_commit, extra, lease_lost
             ),
             execution_epoch=claimed_epoch,
             worker_id=self.consumer_name if claimed_epoch is not None else None,
             initial_seq_id=claimed_last_seq,
             base_commit=base_commit,
+            expected_regression_command=(
+                cmd.verification.regression_command if cmd.verification is not None else None
+            ),
             task_id=cmd.task_id,
             trace_id=getattr(cmd, "trace_id", None),
             step_limit=cmd.limits.max_steps,
             cost_limit=cmd.limits.max_cost_usd,
             policy=cmd.policy,
-            enable_repo_map=local_repo is not None,
-            repo_root_for_map=local_repo,
-            workspace_root_for_editor=local_repo,
+            enable_repo_map=work_repo is not None,
+            repo_root_for_map=work_repo,
+            workspace_root_for_editor=work_repo,
             enable_edit_semantic_lint=True,
-            submission_guard=SubmissionGuardConfig(enabled=local_repo is not None),
+            submission_guard=SubmissionGuardConfig(enabled=work_repo is not None),
             system_template=DEFAULT_CLOUD_SYSTEM_TEMPLATE,
             instance_template=DEFAULT_CLOUD_INSTANCE_TEMPLATE,
             context={

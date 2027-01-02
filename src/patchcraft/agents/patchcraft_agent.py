@@ -133,6 +133,7 @@ class PatchCraftAgent(DefaultAgent):
         worker_id: str | None = None,
         initial_seq_id: int = 0,
         base_commit: str | None = None,
+        expected_regression_command: str | None = None,
         config_class: type = PatchCraftAgentConfig,
         **kwargs: Any,
     ) -> None:
@@ -159,7 +160,10 @@ class PatchCraftAgent(DefaultAgent):
         self.budget_monitor = ContextBudgetMonitor(self.config.budget_monitor)
         self.plan_manager = PatchPlanManager()
         self.doom_loop_detector = DoomLoopDetector(self.config.doom_loop)
-        self.feedback_advisor = FeedbackReplanAdvisor()
+        self.feedback_advisor = FeedbackReplanAdvisor(
+            base_commit=base_commit,
+            expected_regression_command=expected_regression_command,
+        )
         self.repo_map_generator = RepoMapGenerator(self.config.repo_map)
         self.tool_registry: ToolSearchRegistry | None = tool_registry
         self.memory_store: EpisodicMemoryStore | None = memory_store
@@ -394,10 +398,19 @@ class PatchCraftAgent(DefaultAgent):
 
     @staticmethod
     def _normalize_virtual_command(command: str) -> str:
-        """Strip harmless leading `cd . &&` / `cd /workspace &&` prefixes LLMs prepend to built-in tools."""
+        """Strip harmless leading `cd <dir> &&` / `cd /d "<dir>" &&` prefixes LLMs prepend to built-in `patchcraft-*` tools."""
         import re
 
-        return re.sub(r"^(?:cd\s+(?:\.|/workspace|/repo)\s*(?:&&|;)\s*)+", "", command.strip())
+        stripped = command.strip()
+        # Strip standard relative/container prefixes unconditionally
+        stripped = re.sub(r"^(?:cd\s+(?:\.|/workspace|/repo)\s*(?:&&|;)\s*)+", "", stripped)
+        # Strip absolute/quoted `cd (/d)? <path> &&` ONLY when followed by an internal `patchcraft-` virtual command
+        m = re.match(
+            r'^(?:cd\s+(?:/[dD]\s+)?(?:"[^"]+"|\'[^\']+\'|\S+)\s*(?:&&|;)\s*)+(patchcraft-[a-z-]+(?:\s+.*)?)$',
+            stripped,
+            re.DOTALL,
+        )
+        return m.group(1) if m else stripped
 
     @staticmethod
     def _parse_json_cli_arg(raw: str) -> Any:
@@ -423,10 +436,17 @@ class PatchCraftAgent(DefaultAgent):
         assert self.file_editor is not None
         try:
             if stripped_cmd.startswith("patchcraft-view "):
-                parts = stripped_cmd.split()
-                path = parts[1].strip("'\"")
-                start = int(parts[2]) if len(parts) > 2 else 1
-                end = int(parts[3]) if len(parts) > 3 else start + 119
+                arg = stripped_cmd.removeprefix("patchcraft-view ").strip()
+                if arg.startswith("{") or arg.startswith("'{") or arg.startswith('"{'):
+                    payload = self._parse_json_cli_arg(arg)
+                    path = str(payload["path"]).strip()
+                    start = int(payload.get("start_line", payload.get("start", 1)))
+                    end = int(payload.get("end_line", payload.get("end", start + 119)))
+                else:
+                    parts = stripped_cmd.split()
+                    path = parts[1].strip("'\"")
+                    start = int(parts[2]) if len(parts) > 2 else 1
+                    end = int(parts[3]) if len(parts) > 3 else start + 119
                 return {"output": self.file_editor.view_range(path, start, end), "returncode": 0, "exception_info": ""}
             if stripped_cmd.startswith("patchcraft-edit "):
                 arg = stripped_cmd.removeprefix("patchcraft-edit ").strip()
@@ -1216,6 +1236,7 @@ class PatchCraftAgent(DefaultAgent):
                     self._consecutive_bash_commands.clear()
                     self.doom_loop_detector.reset_command_streak()
                     self.feedback_advisor.mark_workspace_edited(self.workspace_root)
+                    self.feedback_advisor.record_action(vcmd[:160])
                 self.emit_event(
                     EventType.TOOL_RESULT,
                     {"tool_name": "structured_editor", "returncode": editor_output["returncode"]},
@@ -1354,18 +1375,38 @@ class PatchCraftAgent(DefaultAgent):
                 raise
 
             processed_result = self._post_process_tool_output(command, raw_result)
-            # D1 & F37/F38: Always sync actual workspace diff fingerprint after shell actions so script/sed/git edits
-            # advance workspace_revision identically to structured editor calls!
+            # D1 & F37/F38/F52: Sync workspace diff fingerprint after shell actions and record causal replanning trace
+            ws_changed = False
             if self.workspace_root is not None:
-                if self.feedback_advisor.sync_workspace(self.workspace_root, note="shell_action"):
+                ws_changed = self.feedback_advisor.sync_workspace(self.workspace_root, note="shell_action")
+                if ws_changed:
                     self._consecutive_bash_commands.clear()
                     self.doom_loop_detector.reset_command_streak()
+            if ws_changed or not FeedbackReplanAdvisor.is_test_or_build_command(command):
+                self.feedback_advisor.record_action(command[:160])
+
+            prev_closed_count = sum(
+                1 for tr in self.feedback_advisor.replan_transitions if tr.outcome_returncode is not None
+            )
             fb_decision = self.feedback_advisor.observe(
                 command,
                 returncode=int(processed_result.get("returncode", 0) or 0),
                 output_text=str(raw_result.get("output", "")),
                 workspace_root=self.workspace_root,
+                step_count=self.n_calls,
+                cost_usd=self.metrics.cost_usd,
             )
+            closed_transitions = [
+                tr for tr in self.feedback_advisor.replan_transitions if tr.outcome_returncode is not None
+            ]
+            if len(closed_transitions) > prev_closed_count:
+                self.emit_event(
+                    EventType.METRIC_UPDATE,
+                    {
+                        "kind": "replan_outcome",
+                        **closed_transitions[-1].to_dict(),
+                    },
+                )
             if fb_decision is not None:
                 processed_result = dict(processed_result)
                 processed_result["output"] = (
@@ -1376,6 +1417,9 @@ class PatchCraftAgent(DefaultAgent):
                     {
                         "kind": "test_feedback",
                         "category": fb_decision.category,
+                        "recommended_action": fb_decision.recommended_action,
+                        "consecutive_same_failures": fb_decision.consecutive_same_failures,
+                        "failed_command": fb_decision.failed_command,
                         "prev_signature": fb_decision.prev_signature,
                         "current_signature": fb_decision.current_signature,
                         "workspace_revision": fb_decision.workspace_revision,

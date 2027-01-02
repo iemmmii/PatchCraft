@@ -1,23 +1,25 @@
-"""Workspace-revision-aware structured test-feedback replanning advisor (PROJECT_REVIEW §4.1, WAVE2 §3 D1/§4.2, F27/F37/F38).
+"""Workspace-revision-aware structured test-feedback replanning advisor (Wave 2 & Wave 2.5B; F27, F37-F38, F51-F52).
 
 Tracks three explicit workspace invariants:
   1. `base_commit`: immutable starting commit across the task.
-  2. `workspace_revision`: monotonically increasing integer that increments ONLY when real non-ignored
+  2. `workspace_revision`: monotonically increasing integer incrementing ONLY when real non-ignored
      workspace files change (including A -> B -> A rollbacks: revisions 1, 2, 3 with identical fingerprints
      at 1 and 3 while preserving rev 2's failed observations; F38).
   3. `content_fingerprint`: deterministic SHA-256 digest of source/test files excluding build/cache/log artifacts.
 
-Observations are keyed by `(workspace_revision, check_kind)` where `check_kind` is one of
-`compile`, `target_test`, or `regression`, so an edit followed by a passing `javac`/`mvn compile`
-NEVER clears edit attribution for the subsequent failing `java Test`/`pytest` run (F37).
-Full state serializes cleanly into `CheckpointState.context_state` for cross-worker resume (F27).
+Wave 2.5B (§4.1, F51-F52):
+  - Maps observations into explicit structured replanning actions (`FIX_COMPILATION`, `RELOCALIZE`,
+    `EXPAND_CONTEXT`, `REVERT_PATCH`, `TRY_ALTERNATIVE`, `RUN_REGRESSION`, `REQUEST_HUMAN`).
+  - Records causal `ReplanTransition` chains linking `(observation -> failure_category -> recommended_action
+    -> workspace_revision_before -> next_tool_action -> workspace_revision_after -> outcome_returncode)`
+    and serializes full state into `CheckpointState.context_state` for cross-worker resume and replay audit!
 """
 from __future__ import annotations
 
 import hashlib
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +43,16 @@ _COMPILE_ERROR_RE = re.compile(
     r"(?:SyntaxError|IndentationError|TabError|ImportError|ModuleNotFoundError|NameError|"
     r"cannot find symbol|error:\s*incompatible types|error TS\d+|Compilation failure|"
     r"error:\s*';' expected|error:\s*class, interface)",
+    re.IGNORECASE,
+)
+_CONCURRENCY_ERROR_RE = re.compile(
+    r"(?:concurrent|race|deadlock|optimistic|restock\s+once|exactly\s+1|independent\s+transaction|"
+    r"duplicate\s+cancel|staleobjectstate|lockacquisition|could not serialize|barrier\s+failed|timeoutexception)",
+    re.IGNORECASE,
+)
+_MASKED_TEST_FAILURE_RE = re.compile(
+    r"(?:\[INFO\]\s+BUILD\s+FAILURE|Failures:\s*[1-9]\d*|Errors:\s*[1-9]\d*|"
+    r"\b\d+\s+failed\b|<<<\s+FAILURE!|<<<\s+ERROR!|AssertionError:|AssertionFailedError:)",
     re.IGNORECASE,
 )
 
@@ -147,12 +159,68 @@ class ExecutionObservation:
         )
 
 
-class WorkspaceChangeTracker:
-    """Tracks monotonic workspace revisions and deterministic content fingerprints (D1, F38).
+@dataclass
+class ReplanTransition:
+    """Auditable causal record: observation -> failure_category -> recommended_action -> tool -> test outcome (F52)."""
 
-    A -> B -> A rollback yields revisions 1 -> 2 -> 3 where rev 1 and rev 3 share the exact same
-    `content_fingerprint`, while rev 2's observations remain intact in history.
-    """
+    transition_id: int
+    category: str
+    recommended_action: str
+    check_kind: str
+    failed_command: str
+    error_signature: str
+    workspace_revision_before: int
+    prior_action: str = ""
+    next_tool_action: str = ""
+    workspace_revision_after: int | None = None
+    outcome_check_kind: str = ""
+    outcome_returncode: int | None = None
+    resolved: bool = False
+    step_count: int = 0
+    cost_usd: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "transition_id": self.transition_id,
+            "category": self.category,
+            "recommended_action": self.recommended_action,
+            "check_kind": self.check_kind,
+            "failed_command": self.failed_command[:200],
+            "error_signature": self.error_signature,
+            "workspace_revision_before": self.workspace_revision_before,
+            "prior_action": self.prior_action[:200],
+            "next_tool_action": self.next_tool_action[:200],
+            "workspace_revision_after": self.workspace_revision_after,
+            "outcome_check_kind": self.outcome_check_kind,
+            "outcome_returncode": self.outcome_returncode,
+            "resolved": self.resolved,
+            "step_count": self.step_count,
+            "cost_usd": round(self.cost_usd, 6),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ReplanTransition:
+        return cls(
+            transition_id=int(data.get("transition_id", 0)),
+            category=str(data.get("category", "")),
+            recommended_action=str(data.get("recommended_action", "")),
+            check_kind=str(data.get("check_kind", "target_test")),
+            failed_command=str(data.get("failed_command", "")),
+            error_signature=str(data.get("error_signature", "")),
+            workspace_revision_before=int(data.get("workspace_revision_before", 0)),
+            prior_action=str(data.get("prior_action", "")),
+            next_tool_action=str(data.get("next_tool_action", "")),
+            workspace_revision_after=data.get("workspace_revision_after"),
+            outcome_check_kind=str(data.get("outcome_check_kind", "")),
+            outcome_returncode=data.get("outcome_returncode"),
+            resolved=bool(data.get("resolved", False)),
+            step_count=int(data.get("step_count", 0)),
+            cost_usd=float(data.get("cost_usd", 0.0)),
+        )
+
+
+class WorkspaceChangeTracker:
+    """Tracks monotonic workspace revisions and deterministic content fingerprints (D1, F38)."""
 
     def __init__(self, *, base_commit: str | None = None) -> None:
         self.base_commit: str | None = base_commit
@@ -161,14 +229,12 @@ class WorkspaceChangeTracker:
         self.revision_history: list[RevisionRecord] = []
 
     def sync(self, workspace_root: Path | str | None, *, note: str = "") -> tuple[int, str, bool]:
-        """Inspect actual workspace files; increment revision ONLY when content fingerprint changed."""
         if workspace_root is None:
             return self.workspace_revision, self.content_fingerprint, False
         fp, files = compute_workspace_fingerprint(workspace_root)
         if not fp:
             return self.workspace_revision, self.content_fingerprint, False
         if not self.content_fingerprint:
-            # First baseline snapshot captures rev 1 (initial workspace state)
             self.workspace_revision = 1
             self.content_fingerprint = fp
             self.revision_history.append(
@@ -192,7 +258,6 @@ class WorkspaceChangeTracker:
         return self.workspace_revision, self.content_fingerprint, False
 
     def mark_synthetic_edit(self, *, note: str = "synthetic_edit") -> int:
-        """Advance revision when running without a local filesystem workspace root (e.g. unit/mock envs)."""
         self.workspace_revision += 1
         synthetic_fp = f"synthetic_rev_{self.workspace_revision}"
         self.content_fingerprint = synthetic_fp
@@ -232,32 +297,45 @@ class FeedbackDecision:
     workspace_revision: int = 0
     content_fingerprint: str = ""
     check_kind: str = "target_test"
+    recommended_action: str = "RELOCALIZE"
+    consecutive_same_failures: int = 0
+    failed_command: str = ""
 
 
 class FeedbackReplanAdvisor:
-    """Tracks compile/target/regression observations per workspace revision to drive concrete replanning (F27/F37/F38)."""
+    """Tracks compile/target/regression observations per workspace revision and logs causal replan transitions."""
 
-    def __init__(self, *, base_commit: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        base_commit: str | None = None,
+        expected_regression_command: str | None = None,
+        human_escalation_threshold: int = 3,
+    ) -> None:
         self.tracker = WorkspaceChangeTracker(base_commit=base_commit)
+        self.expected_regression_command: str | None = (
+            expected_regression_command.strip() if expected_regression_command else None
+        )
+        self.human_escalation_threshold: int = max(2, int(human_escalation_threshold))
         self._observations: list[ExecutionObservation] = []
+        self._replan_transitions: list[ReplanTransition] = []
         self._last_observed_revision_by_kind: dict[str, int] = {}
         self._last_error_sig_by_kind: dict[str, str] = {}
+        self._same_failure_streak_by_kind: dict[str, int] = {}
         self._last_any_error_sig: str | None = None
         self._last_any_error_revision: int = -1
+        self._last_action_preview: str = ""
 
     @staticmethod
     def classify_check_kind(command: str) -> str | None:
-        """Classify command into `compile`, `regression`, `target_test`, or None if non-check command."""
         cmd = (command or "").strip()
         if not cmd:
             return None
-        # Combined `javac ... && java ...` executes a test after compiling -> classify as test/regression!
         has_test = bool(_TEST_CMD_RE.search(cmd))
         has_compile = bool(_COMPILE_CMD_RE.search(cmd))
         if has_compile and not has_test:
             return "compile"
         if has_test:
-            # Exclude bare `java -version` or `python -c` non-test commands unless pytest/unittest present
             if re.search(r"\bjava\s+-version\b", cmd, re.IGNORECASE):
                 return None
             if _REGRESSION_HINT_RE.search(cmd):
@@ -281,18 +359,54 @@ class FeedbackReplanAdvisor:
     def observations(self) -> list[ExecutionObservation]:
         return list(self._observations)
 
+    @property
+    def replan_transitions(self) -> list[ReplanTransition]:
+        return list(self._replan_transitions)
+
+    def record_action(self, action_preview: str) -> None:
+        """Record the agent's latest tool/edit action and bind it to any open ReplanTransition (F52)."""
+        clean = (action_preview or "").strip()[:200]
+        if not clean:
+            return
+        if self._replan_transitions:
+            last = self._replan_transitions[-1]
+            if not last.next_tool_action and last.outcome_returncode is None:
+                last.next_tool_action = clean
+                last.workspace_revision_after = self.workspace_revision
+        self._last_action_preview = clean
+
     def sync_workspace(self, workspace_root: Path | str | None, *, note: str = "") -> bool:
-        """Sync tracker against real workspace files; returns True if content changed."""
         _, _, changed = self.tracker.sync(workspace_root, note=note)
+        if changed and self._replan_transitions:
+            last = self._replan_transitions[-1]
+            if last.outcome_returncode is None:
+                last.workspace_revision_after = self.workspace_revision
         return changed
 
     def mark_workspace_edited(self, workspace_root: Path | str | None = None) -> None:
-        """Record a workspace mutation (using real file fingerprint when available, synthetic rev otherwise)."""
         if workspace_root is not None:
             _, _, changed = self.tracker.sync(workspace_root, note="edited")
             if changed:
+                if self._replan_transitions and self._replan_transitions[-1].outcome_returncode is None:
+                    self._replan_transitions[-1].workspace_revision_after = self.workspace_revision
                 return
         self.tracker.mark_synthetic_edit(note="edited")
+        if self._replan_transitions and self._replan_transitions[-1].outcome_returncode is None:
+            self._replan_transitions[-1].workspace_revision_after = self.workspace_revision
+
+    def _close_open_transition_with_check(self, check_kind: str, returncode: int, rev: int) -> ReplanTransition | None:
+        if not self._replan_transitions:
+            return None
+        last = self._replan_transitions[-1]
+        if last.outcome_returncode is None and rev >= last.workspace_revision_before:
+            # Close when a subsequent check runs after a recorded follow-up action or revision advance
+            if last.next_tool_action or rev > last.workspace_revision_before:
+                last.workspace_revision_after = rev
+                last.outcome_check_kind = check_kind
+                last.outcome_returncode = returncode
+                last.resolved = (returncode == 0)
+                return last
+        return None
 
     def observe(
         self,
@@ -301,6 +415,8 @@ class FeedbackReplanAdvisor:
         returncode: int,
         output_text: str,
         workspace_root: Path | str | None = None,
+        step_count: int = 0,
+        cost_usd: float = 0.0,
     ) -> FeedbackDecision | None:
         check_kind = self.classify_check_kind(command)
         if check_kind is None:
@@ -311,18 +427,21 @@ class FeedbackReplanAdvisor:
 
         rev = self.tracker.workspace_revision
         fp = self.tracker.content_fingerprint
-        cur_sig = "" if returncode == 0 else DoomLoopDetector.compute_error_signature(output_text, returncode)
+        # Detect pipe-masked test failures (e.g. `mvn test 2>&1 | tail` returning rc=0 while output shows BUILD FAILURE)
+        effective_rc = returncode
+        if effective_rc == 0 and _MASKED_TEST_FAILURE_RE.search(output_text or ""):
+            effective_rc = 1
+        cur_sig = "" if effective_rc == 0 else DoomLoopDetector.compute_error_signature(output_text, effective_rc)
+
+        self._close_open_transition_with_check(check_kind, effective_rc, rev)
 
         prev_kind_rev = self._last_observed_revision_by_kind.get(check_kind, -1)
         prev_kind_sig = self._last_error_sig_by_kind.get(check_kind)
         prev_any_sig = self._last_any_error_sig
 
-        # Workspace was edited since the last check of THIS kind if current revision advanced past prev_kind_rev
-        # (and at least one modification occurred: rev > 0, or if initial snapshot was rev 1 then rev > 1 when prev_kind_rev == -1)
         if prev_kind_rev >= 0:
             edited_for_this_kind = rev > prev_kind_rev
         else:
-            # First time running THIS check_kind: edited if tracker saw a mutation after initial state
             edited_for_this_kind = rev > 1 or (rev > 0 and fp.startswith("synthetic_rev_"))
 
         self._observations.append(
@@ -331,7 +450,7 @@ class FeedbackReplanAdvisor:
                 content_fingerprint=fp,
                 check_kind=check_kind,
                 command=command,
-                returncode=returncode,
+                returncode=effective_rc,
                 error_signature=cur_sig,
             )
         )
@@ -340,10 +459,36 @@ class FeedbackReplanAdvisor:
 
         self._last_observed_revision_by_kind[check_kind] = rev
 
-        if returncode == 0:
+        if effective_rc == 0:
             self._last_error_sig_by_kind.pop(check_kind, None)
+            self._same_failure_streak_by_kind.pop(check_kind, None)
             if check_kind != "compile":
                 self._last_any_error_sig = None
+            # §4.1: Target test passed after an edit while a mandatory regression check has not yet run on this revision
+            if (
+                check_kind == "target_test"
+                and edited_for_this_kind
+                and self.expected_regression_command
+                and self._last_observed_revision_by_kind.get("regression", -1) < rev
+            ):
+                decision = FeedbackDecision(
+                    category="TARGET_PASSED_RUN_REGRESSION",
+                    recommended_action="RUN_REGRESSION",
+                    prev_signature="",
+                    current_signature="",
+                    workspace_revision=rev,
+                    content_fingerprint=fp,
+                    check_kind=check_kind,
+                    consecutive_same_failures=0,
+                    failed_command=command[:200],
+                    advisory=(
+                        f"[TEST FEEDBACK: TARGET_PASSED_RUN_REGRESSION | action=RUN_REGRESSION | rev={rev}] "
+                        f"Target test passed at workspace revision {rev}. Before submitting, execute the required "
+                        f"regression suite (`{self.expected_regression_command}`) to verify concurrency/regression safety."
+                    ),
+                )
+                self._append_transition(decision, step_count=step_count, cost_usd=cost_usd)
+                return decision
             return None
 
         self._last_error_sig_by_kind[check_kind] = cur_sig
@@ -353,83 +498,182 @@ class FeedbackReplanAdvisor:
         if not edited_for_this_kind:
             return None
 
-        # Compare against same check_kind first (avoiding false regressions when switching test suites),
-        # falling back to overall prior failure signature when appropriate.
         baseline_sig = prev_kind_sig if prev_kind_sig is not None else prev_any_sig
+        is_concurrency_failure = (
+            check_kind == "regression" or bool(_CONCURRENCY_ERROR_RE.search(output_text or ""))
+        )
 
+        # 1. Compilation failure -> FIX_COMPILATION
         if check_kind == "compile" or _COMPILE_ERROR_RE.search(output_text or ""):
-            return FeedbackDecision(
+            decision = FeedbackDecision(
                 category="COMPILE_REGRESSION",
+                recommended_action="FIX_COMPILATION",
                 prev_signature=baseline_sig or "",
                 current_signature=cur_sig,
                 workspace_revision=rev,
                 content_fingerprint=fp,
                 check_kind=check_kind,
+                consecutive_same_failures=0,
+                failed_command=command[:200],
                 advisory=(
-                    f"[TEST FEEDBACK: COMPILE_REGRESSION | rev={rev} | check={check_kind}] "
+                    f"[TEST FEEDBACK: COMPILE_REGRESSION | action=FIX_COMPILATION | rev={rev} | check={check_kind}] "
                     "Your latest edit introduced a syntax/compile/import error. "
                     "Restore a clean build first (inspect the exact line/symbol above or revert with `patchcraft-rollback` "
                     "before trying another change)."
                 ),
             )
+            self._append_transition(decision, step_count=step_count, cost_usd=cost_usd)
+            return decision
 
+        # 2. Same failure signature after editing -> RELOCALIZE / EXPAND_CONTEXT / TRY_ALTERNATIVE / REQUEST_HUMAN
         if baseline_sig is not None and cur_sig == baseline_sig:
-            return FeedbackDecision(
-                category="SAME_FAILURE_AFTER_EDIT",
-                prev_signature=baseline_sig,
-                current_signature=cur_sig,
-                workspace_revision=rev,
-                content_fingerprint=fp,
-                check_kind=check_kind,
-                advisory=(
-                    f"[TEST FEEDBACK: SAME_FAILURE_AFTER_EDIT | rev={rev} | check={check_kind}] "
-                    f"Failure signature `{cur_sig}` is unchanged after editing workspace to revision {rev}. "
+            streak = self._same_failure_streak_by_kind.get(check_kind, 0) + 1
+            self._same_failure_streak_by_kind[check_kind] = streak
+            if streak >= self.human_escalation_threshold:
+                rec_action = "REQUEST_HUMAN"
+                guidance = (
+                    f"Failure `{cur_sig}` persisted across {streak} distinct edit revisions with no new evidence. "
+                    "Preserve the best candidate diff, summarize the concrete blocker, and stop repeating blind edits."
+                )
+            elif is_concurrency_failure:
+                rec_action = "TRY_ALTERNATIVE"
+                guidance = (
+                    "The current approach failed the concurrency/multi-transaction requirement with the same signature. "
+                    "Abandon in-memory/single-JVM locking and switch to an alternative database-level atomic or "
+                    "transactional strategy, then re-run the concurrency test."
+                )
+            elif streak >= 2:
+                rec_action = "EXPAND_CONTEXT"
+                guidance = (
+                    "The same failure persisted across multiple edits. Expand context to callers, repository queries, "
+                    "and transaction/proxy boundaries (`patchcraft-call-graph` / `patchcraft-read-symbol`) before editing again."
+                )
+            else:
+                rec_action = "RELOCALIZE"
+                guidance = (
                     "Your current hypothesis did not address the root cause. Compare the traceback against callers "
-                    "and transaction/persistence boundaries (e.g. `patchcraft-call-graph` or `patchcraft-read-symbol`), "
+                    "and transaction/persistence boundaries (`patchcraft-call-graph` / `patchcraft-read-symbol`), "
                     "roll back ineffective edits if needed, and revise your repair plan."
-                ),
-            )
-
-        if baseline_sig is not None and cur_sig != baseline_sig:
-            return FeedbackDecision(
-                category="NEW_REGRESSION_INTRODUCED",
+                )
+            decision = FeedbackDecision(
+                category="SAME_FAILURE_AFTER_EDIT",
+                recommended_action=rec_action,
                 prev_signature=baseline_sig,
                 current_signature=cur_sig,
                 workspace_revision=rev,
                 content_fingerprint=fp,
                 check_kind=check_kind,
+                consecutive_same_failures=streak,
+                failed_command=command[:200],
                 advisory=(
-                    f"[TEST FEEDBACK: NEW_REGRESSION_INTRODUCED | rev={rev} | check={check_kind}] "
-                    f"Failure signature changed (`{baseline_sig}` -> `{cur_sig}`) at workspace revision {rev}. "
-                    "Verify whether the original bug is resolved and a secondary failure/regression was exposed; "
-                    "trace impacted callers and keep the patch minimal."
+                    f"[TEST FEEDBACK: SAME_FAILURE_AFTER_EDIT | action={rec_action} | rev={rev} | "
+                    f"check={check_kind} | streak={streak}] {guidance}"
                 ),
             )
+            self._append_transition(decision, step_count=step_count, cost_usd=cost_usd)
+            return decision
+
+        # 3. Concurrency/regression failure after editing (even if first time running regression after edit!) -> TRY_ALTERNATIVE
+        if is_concurrency_failure and baseline_sig is None:
+            decision = FeedbackDecision(
+                category="CONCURRENCY_REQUIREMENT_UNMET",
+                recommended_action="TRY_ALTERNATIVE",
+                prev_signature="",
+                current_signature=cur_sig,
+                workspace_revision=rev,
+                content_fingerprint=fp,
+                check_kind=check_kind,
+                consecutive_same_failures=1,
+                failed_command=command[:200],
+                advisory=(
+                    f"[TEST FEEDBACK: CONCURRENCY_REQUIREMENT_UNMET | action=TRY_ALTERNATIVE | rev={rev} | check={check_kind}] "
+                    "The current fix did not satisfy the concurrency/regression requirement. Switch to a substantively "
+                    "different synchronization/database-atomicity strategy and re-run the failing concurrency test."
+                ),
+            )
+            self._append_transition(decision, step_count=step_count, cost_usd=cost_usd)
+            return decision
+
+        # 4. New failure signature introduced after edit -> REVERT_PATCH (or TRY_ALTERNATIVE for concurrency)
+        if baseline_sig is not None and cur_sig != baseline_sig:
+            self._same_failure_streak_by_kind[check_kind] = 0
+            rec_action = "TRY_ALTERNATIVE" if is_concurrency_failure else "REVERT_PATCH"
+            decision = FeedbackDecision(
+                category="NEW_REGRESSION_INTRODUCED",
+                recommended_action=rec_action,
+                prev_signature=baseline_sig,
+                current_signature=cur_sig,
+                workspace_revision=rev,
+                content_fingerprint=fp,
+                check_kind=check_kind,
+                consecutive_same_failures=0,
+                failed_command=command[:200],
+                advisory=(
+                    f"[TEST FEEDBACK: NEW_REGRESSION_INTRODUCED | action={rec_action} | rev={rev} | check={check_kind}] "
+                    f"Failure signature changed (`{baseline_sig}` -> `{cur_sig}`) at workspace revision {rev}. "
+                    "Check whether your edit introduced a regression (revert offending hunks via `patchcraft-rollback` "
+                    "while keeping valid fixes) and verify impacted callers."
+                ),
+            )
+            self._append_transition(decision, step_count=step_count, cost_usd=cost_usd)
+            return decision
 
         return None
+
+    def _append_transition(self, decision: FeedbackDecision, *, step_count: int = 0, cost_usd: float = 0.0) -> None:
+        tid = len(self._replan_transitions) + 1
+        self._replan_transitions.append(
+            ReplanTransition(
+                transition_id=tid,
+                category=decision.category,
+                recommended_action=decision.recommended_action,
+                check_kind=decision.check_kind,
+                failed_command=decision.failed_command,
+                error_signature=decision.current_signature,
+                workspace_revision_before=decision.workspace_revision,
+                prior_action=self._last_action_preview,
+                step_count=step_count,
+                cost_usd=cost_usd,
+            )
+        )
+        if len(self._replan_transitions) > 32:
+            self._replan_transitions = self._replan_transitions[-32:]
 
     def export_state(self) -> dict[str, Any]:
         return {
             "tracker": self.tracker.export_state(),
+            "expected_regression_command": self.expected_regression_command,
             "observations": [o.to_dict() for o in self._observations[-32:]],
+            "replan_transitions": [t.to_dict() for t in self._replan_transitions[-32:]],
             "last_observed_revision_by_kind": dict(self._last_observed_revision_by_kind),
             "last_error_sig_by_kind": dict(self._last_error_sig_by_kind),
+            "same_failure_streak_by_kind": dict(self._same_failure_streak_by_kind),
             "last_any_error_sig": self._last_any_error_sig,
             "last_any_error_revision": self._last_any_error_revision,
+            "last_action_preview": self._last_action_preview,
         }
 
     def restore_state(self, data: dict[str, Any] | None) -> None:
         if not isinstance(data, dict):
             return
         self.tracker.restore_state(data.get("tracker"))
+        if data.get("expected_regression_command"):
+            self.expected_regression_command = str(data["expected_regression_command"])
         raw_obs = data.get("observations") or []
         if isinstance(raw_obs, list):
             self._observations = [ExecutionObservation.from_dict(x) for x in raw_obs if isinstance(x, dict)]
+        raw_trans = data.get("replan_transitions") or []
+        if isinstance(raw_trans, list):
+            self._replan_transitions = [ReplanTransition.from_dict(x) for x in raw_trans if isinstance(x, dict)]
         raw_revs = data.get("last_observed_revision_by_kind") or {}
         if isinstance(raw_revs, dict):
             self._last_observed_revision_by_kind = {str(k): int(v) for k, v in raw_revs.items()}
         raw_sigs = data.get("last_error_sig_by_kind") or {}
         if isinstance(raw_sigs, dict):
             self._last_error_sig_by_kind = {str(k): str(v) for k, v in raw_sigs.items()}
+        raw_streaks = data.get("same_failure_streak_by_kind") or {}
+        if isinstance(raw_streaks, dict):
+            self._same_failure_streak_by_kind = {str(k): int(v) for k, v in raw_streaks.items()}
         self._last_any_error_sig = data.get("last_any_error_sig")
         self._last_any_error_revision = int(data.get("last_any_error_revision", -1))
+        self._last_action_preview = str(data.get("last_action_preview", ""))

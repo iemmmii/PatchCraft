@@ -11,6 +11,7 @@ class CommandType(str, Enum):
     START = "START"
     RESUME = "RESUME"
     CANCEL = "CANCEL"
+    VERIFY = "VERIFY"
 
 
 class VerificationMode(str, Enum):
@@ -69,6 +70,7 @@ class TaskCommand(BaseModel):
 
     schema_version: Literal["1.0"] = "1.0"
     command_type: CommandType
+    command_id: str | None = None
     task_id: str = Field(min_length=1)
     tenant_id: str = Field(min_length=1)
     issued_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
@@ -76,6 +78,12 @@ class TaskCommand(BaseModel):
     repo_path: str = "/workspace"
     base_commit: str | None = None
     verification: VerificationConfig | None = None
+    revision_id: str | None = None
+    verification_run_id: str | None = None
+    target_patch_sha256: str | None = None
+    origin_task_id: str | None = None
+    origin_review_id: str | None = None
+    parent_revision_id: str | None = None
     problem_statement: str | None = None
     checkpoint_ref: str | None = None
     approval_decision: ApprovalDecision | None = None

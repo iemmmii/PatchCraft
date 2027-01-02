@@ -1,0 +1,135 @@
+{
+  "level": "L3_business_evidence_only",
+  "base_commit": "f2ad63a222949c058aa5814ccfeb9040760ede39",
+  "exit_status": "Submitted",
+  "steps": 22,
+  "prompt_tokens": 199150,
+  "cached_tokens": 184448,
+  "completion_tokens": 4485,
+  "kv_cache_hit_pct": 92.6,
+  "cost_usd": 0.00545,
+  "wall_seconds": 139.24,
+  "patch_sha256": "2be1b9ff57cefa20f2a78227da76285ad3411be62d124a2811df9367fa8e18c4",
+  "changed_files": [
+    "src/main/java/com/commerce/repo/InventoryRepository.java",
+    "src/main/java/com/commerce/repo/OrderRepository.java",
+    "src/main/java/com/commerce/service/OrderCancelService.java"
+  ],
+  "lines_added": 69,
+  "lines_deleted": 14,
+  "touched_test_files": [],
+  "pre_seq_rc": 1,
+  "pre_dual_rc": 1,
+  "apply_ok": true,
+  "post_seq_rc": 0,
+  "post_dual_rc": 0,
+  "verified_pass": true,
+  "first_pass_success": true,
+  "autonomous_failure_recovery": false,
+  "workspace_revisions_count": 4,
+  "observations_count": 5,
+  "feedback_events_count": 1,
+  "replan_transitions_count": 1,
+  "replan_outcomes_count": 0,
+  "feedback_events": [
+    {
+      "kind": "test_feedback",
+      "category": "TARGET_PASSED_RUN_REGRESSION",
+      "recommended_action": "RUN_REGRESSION",
+      "consecutive_same_failures": 0,
+      "failed_command": "mvn -o -q test 2>&1 | powershell -Command \"$input | Select-Object -Last 45\"",
+      "prev_signature": "",
+      "current_signature": "",
+      "workspace_revision": 4,
+      "content_fingerprint": "3396722a32c057c1b500524d8adfe8c6109cc038343d33d245bf3d9c06a76367",
+      "check_kind": "target_test"
+    }
+  ],
+  "replan_transitions": [
+    {
+      "transition_id": 1,
+      "category": "TARGET_PASSED_RUN_REGRESSION",
+      "recommended_action": "RUN_REGRESSION",
+      "check_kind": "target_test",
+      "failed_command": "mvn -o -q test 2>&1 | powershell -Command \"$input | Select-Object -Last 45\"",
+      "error_signature": "",
+      "workspace_revision_before": 4,
+      "prior_action": "patchcraft-edit {\"path\":\"src/main/java/com/commerce/service/OrderCancelService.java\",\"old_str\":\"import com.commerce.model.InventoryEntity;\\nimport com.commerce.",
+      "next_tool_action": "type src\\main\\java\\com\\commerce\\service\\OrderCancelService.java",
+      "workspace_revision_after": 4,
+      "outcome_check_kind": "",
+      "outcome_returncode": null,
+      "resolved": false,
+      "step_count": 17,
+      "cost_usd": 0.004268
+    }
+  ],
+  "revision_history": [
+    {
+      "revision": 1,
+      "fingerprint": "9a336697b06419ea05e742259fd14b4a28f775afd80ce03dc85aec7ac68ffc8c",
+      "file_count": 13,
+      "note": "initial"
+    },
+    {
+      "revision": 2,
+      "fingerprint": "682398db45ab95cc72eabe0010d4dac2fe0d6d58370f4532deedf8c3a26846f5",
+      "file_count": 14,
+      "note": "edited"
+    },
+    {
+      "revision": 3,
+      "fingerprint": "28c047916091c8ac1c53716c9f79a26f30fc4af4ce8ed38396114f630b7b44d0",
+      "file_count": 15,
+      "note": "edited"
+    },
+    {
+      "revision": 4,
+      "fingerprint": "3396722a32c057c1b500524d8adfe8c6109cc038343d33d245bf3d9c06a76367",
+      "file_count": 16,
+      "note": "edited"
+    }
+  ],
+  "observations": [
+    {
+      "workspace_revision": 1,
+      "content_fingerprint": "9a336697b06419ea05e742259fd14b4a28f775afd80ce03dc85aec7ac68ffc8c",
+      "check_kind": "target_test",
+      "command": "mvn -o -q test 2>&1 | powershell -Command \"$input | Select-Object -Last 60\"",
+      "returncode": 1,
+      "error_signature": "err_1_c0be328718e4"
+    },
+    {
+      "workspace_revision": 4,
+      "content_fingerprint": "3396722a32c057c1b500524d8adfe8c6109cc038343d33d245bf3d9c06a76367",
+      "check_kind": "target_test",
+      "command": "mvn -o -q test 2>&1 | powershell -Command \"$input | Select-Object -Last 45\"",
+      "returncode": 0,
+      "error_signature": ""
+    },
+    {
+      "workspace_revision": 4,
+      "content_fingerprint": "3396722a32c057c1b500524d8adfe8c6109cc038343d33d245bf3d9c06a76367",
+      "check_kind": "regression",
+      "command": "mvn -o -q test -Dtest=OrderCancelDualProxyConcurrencyTest 2>&1 | powershell -Command \"$input | Select-Object -Last 25\"",
+      "returncode": 0,
+      "error_signature": ""
+    },
+    {
+      "workspace_revision": 4,
+      "content_fingerprint": "3396722a32c057c1b500524d8adfe8c6109cc038343d33d245bf3d9c06a76367",
+      "check_kind": "target_test",
+      "command": "for /L %i in (1,1,3) do @mvn -o -q test 2>&1 | findstr /C:\"ERROR\" /C:\"BUILD\"",
+      "returncode": 1,
+      "error_signature": "err_1_d89c14716ffe"
+    },
+    {
+      "workspace_revision": 4,
+      "content_fingerprint": "3396722a32c057c1b500524d8adfe8c6109cc038343d33d245bf3d9c06a76367",
+      "check_kind": "target_test",
+      "command": "mvn -o test 2>&1 | findstr /C:\"Tests run\" /C:\"BUILD\"",
+      "returncode": 0,
+      "error_signature": ""
+    }
+  ]
+}

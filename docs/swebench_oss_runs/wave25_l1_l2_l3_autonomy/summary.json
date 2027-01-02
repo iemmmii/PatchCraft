@@ -1,0 +1,523 @@
+{
+  "measured_at": "2027-01-02T15:24:35.938904+00:00",
+  "model": "deepseek/deepseek-chat",
+  "fixture": "Spring Boot 3.3.5 Dual-Proxy OrderCancel (16-thread strict barrier + dual-proxy rollback)",
+  "levels": {
+    "L1_detailed": {
+      "level": "L1_detailed",
+      "base_commit": "32ef647e1bd7408170eaba528b93e28993065616",
+      "exit_status": "Submitted",
+      "steps": 21,
+      "prompt_tokens": 186989,
+      "cached_tokens": 174464,
+      "completion_tokens": 4117,
+      "kv_cache_hit_pct": 93.3,
+      "cost_usd": 0.004872,
+      "wall_seconds": 97.17,
+      "patch_sha256": "bc97d2ea8b8c058c683ce34c6be4737cd0f34b3b24755009493bcb088d3a0a9a",
+      "changed_files": [
+        "src/main/java/com/commerce/repo/InventoryRepository.java",
+        "src/main/java/com/commerce/repo/OrderRepository.java",
+        "src/main/java/com/commerce/service/OrderCancelService.java"
+      ],
+      "lines_added": 65,
+      "lines_deleted": 14,
+      "touched_test_files": [],
+      "pre_seq_rc": 1,
+      "pre_dual_rc": 1,
+      "apply_ok": true,
+      "post_seq_rc": 0,
+      "post_dual_rc": 0,
+      "verified_pass": true,
+      "first_pass_success": true,
+      "autonomous_failure_recovery": false,
+      "workspace_revisions_count": 4,
+      "observations_count": 3,
+      "feedback_events_count": 1,
+      "replan_transitions_count": 1,
+      "replan_outcomes_count": 0,
+      "feedback_events": [
+        {
+          "kind": "test_feedback",
+          "category": "TARGET_PASSED_RUN_REGRESSION",
+          "recommended_action": "RUN_REGRESSION",
+          "consecutive_same_failures": 0,
+          "failed_command": "mvn -o -q test -Dtest=OrderCancelSequentialTest",
+          "prev_signature": "",
+          "current_signature": "",
+          "workspace_revision": 4,
+          "content_fingerprint": "70237a701ed4e4b9487f900833e3d2875a448e919e08f5fa045595ffd50bbde5",
+          "check_kind": "target_test"
+        }
+      ],
+      "replan_transitions": [
+        {
+          "transition_id": 1,
+          "category": "TARGET_PASSED_RUN_REGRESSION",
+          "recommended_action": "RUN_REGRESSION",
+          "check_kind": "target_test",
+          "failed_command": "mvn -o -q test -Dtest=OrderCancelSequentialTest",
+          "error_signature": "",
+          "workspace_revision_before": 4,
+          "prior_action": "patchcraft-edit {\"path\": \"src/main/java/com/commerce/service/OrderCancelService.java\", \"old_str\": \"import com.commerce.model.InventoryEntity;\\nimport com.commer",
+          "next_tool_action": "type src\\main\\java\\com\\commerce\\repo\\OrderRepository.java src\\main\\java\\com\\commerce\\repo\\InventoryRepository.java",
+          "workspace_revision_after": 4,
+          "outcome_check_kind": "",
+          "outcome_returncode": null,
+          "resolved": false,
+          "step_count": 17,
+          "cost_usd": 0.004041
+        }
+      ],
+      "revision_history": [
+        {
+          "revision": 1,
+          "fingerprint": "9a336697b06419ea05e742259fd14b4a28f775afd80ce03dc85aec7ac68ffc8c",
+          "file_count": 13,
+          "note": "initial"
+        },
+        {
+          "revision": 2,
+          "fingerprint": "03819e26ace5a86e38a6a22725166c83694af608dead8e49753fde4fdd46c5ee",
+          "file_count": 14,
+          "note": "edited"
+        },
+        {
+          "revision": 3,
+          "fingerprint": "6bdd4611f4f96e7ddc22302a480450ebc2fa4c8d5e1e2365773ca5768594823c",
+          "file_count": 15,
+          "note": "edited"
+        },
+        {
+          "revision": 4,
+          "fingerprint": "70237a701ed4e4b9487f900833e3d2875a448e919e08f5fa045595ffd50bbde5",
+          "file_count": 16,
+          "note": "edited"
+        }
+      ],
+      "observations": [
+        {
+          "workspace_revision": 4,
+          "content_fingerprint": "70237a701ed4e4b9487f900833e3d2875a448e919e08f5fa045595ffd50bbde5",
+          "check_kind": "target_test",
+          "command": "mvn -o -q test -Dtest=OrderCancelSequentialTest",
+          "returncode": 0,
+          "error_signature": ""
+        },
+        {
+          "workspace_revision": 4,
+          "content_fingerprint": "70237a701ed4e4b9487f900833e3d2875a448e919e08f5fa045595ffd50bbde5",
+          "check_kind": "regression",
+          "command": "mvn -o -q test -Dtest=OrderCancelDualProxyConcurrencyTest",
+          "returncode": 0,
+          "error_signature": ""
+        },
+        {
+          "workspace_revision": 4,
+          "content_fingerprint": "70237a701ed4e4b9487f900833e3d2875a448e919e08f5fa045595ffd50bbde5",
+          "check_kind": "target_test",
+          "command": "mvn -o -q test",
+          "returncode": 0,
+          "error_signature": ""
+        }
+      ]
+    },
+    "L2_root_cause_only": {
+      "level": "L2_root_cause_only",
+      "base_commit": "ebe6eb020f85981c1644ee8fa312013d0bbc63cf",
+      "exit_status": "LimitsExceeded",
+      "steps": 24,
+      "prompt_tokens": 277156,
+      "cached_tokens": 259712,
+      "completion_tokens": 6027,
+      "kv_cache_hit_pct": 93.7,
+      "cost_usd": 0.007012,
+      "wall_seconds": 134.7,
+      "patch_sha256": "38b3a10455327142b6b0c97d70766471a091901f52bb516cbfd32a62290d0cc3",
+      "changed_files": [
+        "src/main/java/com/commerce/repo/InventoryRepository.java",
+        "src/main/java/com/commerce/repo/OrderRepository.java",
+        "src/main/java/com/commerce/service/OrderCancelService.java"
+      ],
+      "lines_added": 87,
+      "lines_deleted": 13,
+      "touched_test_files": [],
+      "pre_seq_rc": 1,
+      "pre_dual_rc": 1,
+      "apply_ok": true,
+      "post_seq_rc": 0,
+      "post_dual_rc": 0,
+      "verified_pass": true,
+      "first_pass_success": false,
+      "autonomous_failure_recovery": true,
+      "workspace_revisions_count": 8,
+      "observations_count": 7,
+      "feedback_events_count": 4,
+      "replan_transitions_count": 4,
+      "replan_outcomes_count": 2,
+      "feedback_events": [
+        {
+          "kind": "test_feedback",
+          "category": "TARGET_PASSED_RUN_REGRESSION",
+          "recommended_action": "RUN_REGRESSION",
+          "consecutive_same_failures": 0,
+          "failed_command": "mvn -o -q test -Dtest=OrderCancelSequentialTest",
+          "prev_signature": "",
+          "current_signature": "",
+          "workspace_revision": 4,
+          "content_fingerprint": "f4bf7ac4c986eb600d4c13a2a800eb351a6e54ffc03e6f16ae1d040baff99cb6",
+          "check_kind": "target_test"
+        },
+        {
+          "kind": "test_feedback",
+          "category": "CONCURRENCY_REQUIREMENT_UNMET",
+          "recommended_action": "TRY_ALTERNATIVE",
+          "consecutive_same_failures": 1,
+          "failed_command": "mvn -o -q test -Dtest=OrderCancelDualProxyConcurrencyTest",
+          "prev_signature": "",
+          "current_signature": "err_1_c0be328718e4",
+          "workspace_revision": 4,
+          "content_fingerprint": "f4bf7ac4c986eb600d4c13a2a800eb351a6e54ffc03e6f16ae1d040baff99cb6",
+          "check_kind": "regression"
+        },
+        {
+          "kind": "test_feedback",
+          "category": "TARGET_PASSED_RUN_REGRESSION",
+          "recommended_action": "RUN_REGRESSION",
+          "consecutive_same_failures": 0,
+          "failed_command": "mvn -o -q test -Dtest=OrderCancelSequentialTest",
+          "prev_signature": "",
+          "current_signature": "",
+          "workspace_revision": 7,
+          "content_fingerprint": "55dc150fec1e7f593e4bec027744b058891c15372ca65ff9d946e0abb32a889a",
+          "check_kind": "target_test"
+        },
+        {
+          "kind": "test_feedback",
+          "category": "TARGET_PASSED_RUN_REGRESSION",
+          "recommended_action": "RUN_REGRESSION",
+          "consecutive_same_failures": 0,
+          "failed_command": "mvn -o -q test -Dtest=OrderCancelSequentialTest",
+          "prev_signature": "",
+          "current_signature": "",
+          "workspace_revision": 8,
+          "content_fingerprint": "f97dc237909df2c8758c6cb942e3637b9c5dc75256a4743b1c324383a77f2b02",
+          "check_kind": "target_test"
+        }
+      ],
+      "replan_transitions": [
+        {
+          "transition_id": 1,
+          "category": "TARGET_PASSED_RUN_REGRESSION",
+          "recommended_action": "RUN_REGRESSION",
+          "check_kind": "target_test",
+          "failed_command": "mvn -o -q test -Dtest=OrderCancelSequentialTest",
+          "error_signature": "",
+          "workspace_revision_before": 4,
+          "prior_action": "patchcraft-edit {\"path\":\"src/main/java/com/commerce/service/OrderCancelService.java\",\"old_str\":\"import com.commerce.model.InventoryEntity;\\nimport com.commerce.",
+          "next_tool_action": "",
+          "workspace_revision_after": null,
+          "outcome_check_kind": "",
+          "outcome_returncode": null,
+          "resolved": false,
+          "step_count": 14,
+          "cost_usd": 0.003731
+        },
+        {
+          "transition_id": 2,
+          "category": "CONCURRENCY_REQUIREMENT_UNMET",
+          "recommended_action": "TRY_ALTERNATIVE",
+          "check_kind": "regression",
+          "failed_command": "mvn -o -q test -Dtest=OrderCancelDualProxyConcurrencyTest",
+          "error_signature": "err_1_c0be328718e4",
+          "workspace_revision_before": 4,
+          "prior_action": "patchcraft-edit {\"path\":\"src/main/java/com/commerce/service/OrderCancelService.java\",\"old_str\":\"import com.commerce.model.InventoryEntity;\\nimport com.commerce.",
+          "next_tool_action": "patchcraft-edit {\"path\":\"src/main/java/com/commerce/repo/OrderRepository.java\",\"old_str\":\"import com.commerce.model.OrderEntity;\\nimport jakarta.persistence.Loc",
+          "workspace_revision_after": 7,
+          "outcome_check_kind": "target_test",
+          "outcome_returncode": 0,
+          "resolved": true,
+          "step_count": 15,
+          "cost_usd": 0.003852
+        },
+        {
+          "transition_id": 3,
+          "category": "TARGET_PASSED_RUN_REGRESSION",
+          "recommended_action": "RUN_REGRESSION",
+          "check_kind": "target_test",
+          "failed_command": "mvn -o -q test -Dtest=OrderCancelSequentialTest",
+          "error_signature": "",
+          "workspace_revision_before": 7,
+          "prior_action": "patchcraft-edit {\"path\":\"src/main/java/com/commerce/service/OrderCancelService.java\",\"old_str\":\"    @Transactional(rollbackFor = Exception.class)\\n    public bo",
+          "next_tool_action": "type src\\main\\java\\com\\commerce\\service\\OrderCancelService.java",
+          "workspace_revision_after": 8,
+          "outcome_check_kind": "target_test",
+          "outcome_returncode": 0,
+          "resolved": true,
+          "step_count": 18,
+          "cost_usd": 0.005847
+        },
+        {
+          "transition_id": 4,
+          "category": "TARGET_PASSED_RUN_REGRESSION",
+          "recommended_action": "RUN_REGRESSION",
+          "check_kind": "target_test",
+          "failed_command": "mvn -o -q test -Dtest=OrderCancelSequentialTest",
+          "error_signature": "",
+          "workspace_revision_before": 8,
+          "prior_action": "patchcraft-edit {\"path\":\"src/main/java/com/commerce/service/OrderCancelService.java\",\"old_str\":\" *   <li><b>Cross-instance concurrency control</b>: coordination",
+          "next_tool_action": "",
+          "workspace_revision_after": null,
+          "outcome_check_kind": "",
+          "outcome_returncode": null,
+          "resolved": false,
+          "step_count": 23,
+          "cost_usd": 0.006869
+        }
+      ],
+      "revision_history": [
+        {
+          "revision": 1,
+          "fingerprint": "9a336697b06419ea05e742259fd14b4a28f775afd80ce03dc85aec7ac68ffc8c",
+          "file_count": 13,
+          "note": "initial"
+        },
+        {
+          "revision": 2,
+          "fingerprint": "8d35cf7b88af7c6ef8f8192001476d67f0dc697a6cf74c2b738279d056efeafc",
+          "file_count": 14,
+          "note": "edited"
+        },
+        {
+          "revision": 3,
+          "fingerprint": "7bf14e1b7bc64f59a18fce91ef2694eb6b8227fdc05bbbb883eb3c0d5f55b0bc",
+          "file_count": 15,
+          "note": "edited"
+        },
+        {
+          "revision": 4,
+          "fingerprint": "f4bf7ac4c986eb600d4c13a2a800eb351a6e54ffc03e6f16ae1d040baff99cb6",
+          "file_count": 16,
+          "note": "edited"
+        },
+        {
+          "revision": 5,
+          "fingerprint": "fd98833fd4b093d9c6976fb75a63eb5a00af77d8f4d2dfdaa7293b93ba3c5286",
+          "file_count": 17,
+          "note": "edited"
+        },
+        {
+          "revision": 6,
+          "fingerprint": "6e5f0d909b6ac5b9ddb40091d5b8dedd2bf7492aeedd80e75098c360503b7a40",
+          "file_count": 18,
+          "note": "edited"
+        },
+        {
+          "revision": 7,
+          "fingerprint": "55dc150fec1e7f593e4bec027744b058891c15372ca65ff9d946e0abb32a889a",
+          "file_count": 19,
+          "note": "edited"
+        },
+        {
+          "revision": 8,
+          "fingerprint": "f97dc237909df2c8758c6cb942e3637b9c5dc75256a4743b1c324383a77f2b02",
+          "file_count": 20,
+          "note": "edited"
+        }
+      ],
+      "observations": [
+        {
+          "workspace_revision": 4,
+          "content_fingerprint": "f4bf7ac4c986eb600d4c13a2a800eb351a6e54ffc03e6f16ae1d040baff99cb6",
+          "check_kind": "target_test",
+          "command": "mvn -o -q test -Dtest=OrderCancelSequentialTest",
+          "returncode": 0,
+          "error_signature": ""
+        },
+        {
+          "workspace_revision": 4,
+          "content_fingerprint": "f4bf7ac4c986eb600d4c13a2a800eb351a6e54ffc03e6f16ae1d040baff99cb6",
+          "check_kind": "regression",
+          "command": "mvn -o -q test -Dtest=OrderCancelDualProxyConcurrencyTest",
+          "returncode": 1,
+          "error_signature": "err_1_c0be328718e4"
+        },
+        {
+          "workspace_revision": 7,
+          "content_fingerprint": "55dc150fec1e7f593e4bec027744b058891c15372ca65ff9d946e0abb32a889a",
+          "check_kind": "target_test",
+          "command": "mvn -o -q test -Dtest=OrderCancelSequentialTest",
+          "returncode": 0,
+          "error_signature": ""
+        },
+        {
+          "workspace_revision": 7,
+          "content_fingerprint": "55dc150fec1e7f593e4bec027744b058891c15372ca65ff9d946e0abb32a889a",
+          "check_kind": "regression",
+          "command": "mvn -o -q test -Dtest=OrderCancelDualProxyConcurrencyTest",
+          "returncode": 0,
+          "error_signature": ""
+        },
+        {
+          "workspace_revision": 7,
+          "content_fingerprint": "55dc150fec1e7f593e4bec027744b058891c15372ca65ff9d946e0abb32a889a",
+          "check_kind": "target_test",
+          "command": "mvn -o -q test",
+          "returncode": 0,
+          "error_signature": ""
+        },
+        {
+          "workspace_revision": 8,
+          "content_fingerprint": "f97dc237909df2c8758c6cb942e3637b9c5dc75256a4743b1c324383a77f2b02",
+          "check_kind": "target_test",
+          "command": "mvn -o -q test -Dtest=OrderCancelSequentialTest",
+          "returncode": 0,
+          "error_signature": ""
+        },
+        {
+          "workspace_revision": 8,
+          "content_fingerprint": "f97dc237909df2c8758c6cb942e3637b9c5dc75256a4743b1c324383a77f2b02",
+          "check_kind": "regression",
+          "command": "mvn -o -q test -Dtest=OrderCancelDualProxyConcurrencyTest",
+          "returncode": 0,
+          "error_signature": ""
+        }
+      ]
+    },
+    "L3_business_evidence_only": {
+      "level": "L3_business_evidence_only",
+      "base_commit": "f2ad63a222949c058aa5814ccfeb9040760ede39",
+      "exit_status": "Submitted",
+      "steps": 22,
+      "prompt_tokens": 199150,
+      "cached_tokens": 184448,
+      "completion_tokens": 4485,
+      "kv_cache_hit_pct": 92.6,
+      "cost_usd": 0.00545,
+      "wall_seconds": 139.24,
+      "patch_sha256": "2be1b9ff57cefa20f2a78227da76285ad3411be62d124a2811df9367fa8e18c4",
+      "changed_files": [
+        "src/main/java/com/commerce/repo/InventoryRepository.java",
+        "src/main/java/com/commerce/repo/OrderRepository.java",
+        "src/main/java/com/commerce/service/OrderCancelService.java"
+      ],
+      "lines_added": 69,
+      "lines_deleted": 14,
+      "touched_test_files": [],
+      "pre_seq_rc": 1,
+      "pre_dual_rc": 1,
+      "apply_ok": true,
+      "post_seq_rc": 0,
+      "post_dual_rc": 0,
+      "verified_pass": true,
+      "first_pass_success": false,
+      "autonomous_failure_recovery": true,
+      "workspace_revisions_count": 4,
+      "observations_count": 5,
+      "feedback_events_count": 1,
+      "replan_transitions_count": 1,
+      "replan_outcomes_count": 0,
+      "feedback_events": [
+        {
+          "kind": "test_feedback",
+          "category": "TARGET_PASSED_RUN_REGRESSION",
+          "recommended_action": "RUN_REGRESSION",
+          "consecutive_same_failures": 0,
+          "failed_command": "mvn -o -q test 2>&1 | powershell -Command \"$input | Select-Object -Last 45\"",
+          "prev_signature": "",
+          "current_signature": "",
+          "workspace_revision": 4,
+          "content_fingerprint": "3396722a32c057c1b500524d8adfe8c6109cc038343d33d245bf3d9c06a76367",
+          "check_kind": "target_test"
+        }
+      ],
+      "replan_transitions": [
+        {
+          "transition_id": 1,
+          "category": "TARGET_PASSED_RUN_REGRESSION",
+          "recommended_action": "RUN_REGRESSION",
+          "check_kind": "target_test",
+          "failed_command": "mvn -o -q test 2>&1 | powershell -Command \"$input | Select-Object -Last 45\"",
+          "error_signature": "",
+          "workspace_revision_before": 4,
+          "prior_action": "patchcraft-edit {\"path\":\"src/main/java/com/commerce/service/OrderCancelService.java\",\"old_str\":\"import com.commerce.model.InventoryEntity;\\nimport com.commerce.",
+          "next_tool_action": "type src\\main\\java\\com\\commerce\\service\\OrderCancelService.java",
+          "workspace_revision_after": 4,
+          "outcome_check_kind": "",
+          "outcome_returncode": null,
+          "resolved": false,
+          "step_count": 17,
+          "cost_usd": 0.004268
+        }
+      ],
+      "revision_history": [
+        {
+          "revision": 1,
+          "fingerprint": "9a336697b06419ea05e742259fd14b4a28f775afd80ce03dc85aec7ac68ffc8c",
+          "file_count": 13,
+          "note": "initial"
+        },
+        {
+          "revision": 2,
+          "fingerprint": "682398db45ab95cc72eabe0010d4dac2fe0d6d58370f4532deedf8c3a26846f5",
+          "file_count": 14,
+          "note": "edited"
+        },
+        {
+          "revision": 3,
+          "fingerprint": "28c047916091c8ac1c53716c9f79a26f30fc4af4ce8ed38396114f630b7b44d0",
+          "file_count": 15,
+          "note": "edited"
+        },
+        {
+          "revision": 4,
+          "fingerprint": "3396722a32c057c1b500524d8adfe8c6109cc038343d33d245bf3d9c06a76367",
+          "file_count": 16,
+          "note": "edited"
+        }
+      ],
+      "observations": [
+        {
+          "workspace_revision": 1,
+          "content_fingerprint": "9a336697b06419ea05e742259fd14b4a28f775afd80ce03dc85aec7ac68ffc8c",
+          "check_kind": "target_test",
+          "command": "mvn -o -q test 2>&1 | powershell -Command \"$input | Select-Object -Last 60\"",
+          "returncode": 1,
+          "error_signature": "err_1_c0be328718e4"
+        },
+        {
+          "workspace_revision": 4,
+          "content_fingerprint": "3396722a32c057c1b500524d8adfe8c6109cc038343d33d245bf3d9c06a76367",
+          "check_kind": "target_test",
+          "command": "mvn -o -q test 2>&1 | powershell -Command \"$input | Select-Object -Last 45\"",
+          "returncode": 0,
+          "error_signature": ""
+        },
+        {
+          "workspace_revision": 4,
+          "content_fingerprint": "3396722a32c057c1b500524d8adfe8c6109cc038343d33d245bf3d9c06a76367",
+          "check_kind": "regression",
+          "command": "mvn -o -q test -Dtest=OrderCancelDualProxyConcurrencyTest 2>&1 | powershell -Command \"$input | Select-Object -Last 25\"",
+          "returncode": 0,
+          "error_signature": ""
+        },
+        {
+          "workspace_revision": 4,
+          "content_fingerprint": "3396722a32c057c1b500524d8adfe8c6109cc038343d33d245bf3d9c06a76367",
+          "check_kind": "target_test",
+          "command": "for /L %i in (1,1,3) do @mvn -o -q test 2>&1 | findstr /C:\"ERROR\" /C:\"BUILD\"",
+          "returncode": 1,
+          "error_signature": "err_1_d89c14716ffe"
+        },
+        {
+          "workspace_revision": 4,
+          "content_fingerprint": "3396722a32c057c1b500524d8adfe8c6109cc038343d33d245bf3d9c06a76367",
+          "check_kind": "target_test",
+          "command": "mvn -o test 2>&1 | findstr /C:\"Tests run\" /C:\"BUILD\"",
+          "returncode": 0,
+          "error_signature": ""
+        }
+      ]
+    }
+  }
+}

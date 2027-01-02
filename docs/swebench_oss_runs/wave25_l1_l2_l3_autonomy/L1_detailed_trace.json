@@ -1,0 +1,119 @@
+{
+  "level": "L1_detailed",
+  "base_commit": "32ef647e1bd7408170eaba528b93e28993065616",
+  "exit_status": "Submitted",
+  "steps": 21,
+  "prompt_tokens": 186989,
+  "cached_tokens": 174464,
+  "completion_tokens": 4117,
+  "kv_cache_hit_pct": 93.3,
+  "cost_usd": 0.004872,
+  "wall_seconds": 97.17,
+  "patch_sha256": "bc97d2ea8b8c058c683ce34c6be4737cd0f34b3b24755009493bcb088d3a0a9a",
+  "changed_files": [
+    "src/main/java/com/commerce/repo/InventoryRepository.java",
+    "src/main/java/com/commerce/repo/OrderRepository.java",
+    "src/main/java/com/commerce/service/OrderCancelService.java"
+  ],
+  "lines_added": 65,
+  "lines_deleted": 14,
+  "touched_test_files": [],
+  "pre_seq_rc": 1,
+  "pre_dual_rc": 1,
+  "apply_ok": true,
+  "post_seq_rc": 0,
+  "post_dual_rc": 0,
+  "verified_pass": true,
+  "first_pass_success": true,
+  "autonomous_failure_recovery": false,
+  "workspace_revisions_count": 4,
+  "observations_count": 3,
+  "feedback_events_count": 1,
+  "replan_transitions_count": 1,
+  "replan_outcomes_count": 0,
+  "feedback_events": [
+    {
+      "kind": "test_feedback",
+      "category": "TARGET_PASSED_RUN_REGRESSION",
+      "recommended_action": "RUN_REGRESSION",
+      "consecutive_same_failures": 0,
+      "failed_command": "mvn -o -q test -Dtest=OrderCancelSequentialTest",
+      "prev_signature": "",
+      "current_signature": "",
+      "workspace_revision": 4,
+      "content_fingerprint": "70237a701ed4e4b9487f900833e3d2875a448e919e08f5fa045595ffd50bbde5",
+      "check_kind": "target_test"
+    }
+  ],
+  "replan_transitions": [
+    {
+      "transition_id": 1,
+      "category": "TARGET_PASSED_RUN_REGRESSION",
+      "recommended_action": "RUN_REGRESSION",
+      "check_kind": "target_test",
+      "failed_command": "mvn -o -q test -Dtest=OrderCancelSequentialTest",
+      "error_signature": "",
+      "workspace_revision_before": 4,
+      "prior_action": "patchcraft-edit {\"path\": \"src/main/java/com/commerce/service/OrderCancelService.java\", \"old_str\": \"import com.commerce.model.InventoryEntity;\\nimport com.commer",
+      "next_tool_action": "type src\\main\\java\\com\\commerce\\repo\\OrderRepository.java src\\main\\java\\com\\commerce\\repo\\InventoryRepository.java",
+      "workspace_revision_after": 4,
+      "outcome_check_kind": "",
+      "outcome_returncode": null,
+      "resolved": false,
+      "step_count": 17,
+      "cost_usd": 0.004041
+    }
+  ],
+  "revision_history": [
+    {
+      "revision": 1,
+      "fingerprint": "9a336697b06419ea05e742259fd14b4a28f775afd80ce03dc85aec7ac68ffc8c",
+      "file_count": 13,
+      "note": "initial"
+    },
+    {
+      "revision": 2,
+      "fingerprint": "03819e26ace5a86e38a6a22725166c83694af608dead8e49753fde4fdd46c5ee",
+      "file_count": 14,
+      "note": "edited"
+    },
+    {
+      "revision": 3,
+      "fingerprint": "6bdd4611f4f96e7ddc22302a480450ebc2fa4c8d5e1e2365773ca5768594823c",
+      "file_count": 15,
+      "note": "edited"
+    },
+    {
+      "revision": 4,
+      "fingerprint": "70237a701ed4e4b9487f900833e3d2875a448e919e08f5fa045595ffd50bbde5",
+      "file_count": 16,
+      "note": "edited"
+    }
+  ],
+  "observations": [
+    {
+      "workspace_revision": 4,
+      "content_fingerprint": "70237a701ed4e4b9487f900833e3d2875a448e919e08f5fa045595ffd50bbde5",
+      "check_kind": "target_test",
+      "command": "mvn -o -q test -Dtest=OrderCancelSequentialTest",
+      "returncode": 0,
+      "error_signature": ""
+    },
+    {
+      "workspace_revision": 4,
+      "content_fingerprint": "70237a701ed4e4b9487f900833e3d2875a448e919e08f5fa045595ffd50bbde5",
+      "check_kind": "regression",
+      "command": "mvn -o -q test -Dtest=OrderCancelDualProxyConcurrencyTest",
+      "returncode": 0,
+      "error_signature": ""
+    },
+    {
+      "workspace_revision": 4,
+      "content_fingerprint": "70237a701ed4e4b9487f900833e3d2875a448e919e08f5fa045595ffd50bbde5",
+      "check_kind": "target_test",
+      "command": "mvn -o -q test",
+      "returncode": 0,
+      "error_signature": ""
+    }
+  ]
+}

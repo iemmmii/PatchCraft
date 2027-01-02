@@ -1,0 +1,87 @@
+{
+  "sizes": [
+    100,
+    1000,
+    10000,
+    50000
+  ],
+  "results": [
+    {
+      "file_count": 100,
+      "bytes_per_scan": 13200,
+      "initial_scan_ms": 92.16,
+      "p50_ms": 19.91,
+      "p95_ms": 30.35,
+      "per_op_p50_ms": {
+        "no_change": 28.4,
+        "single_file_edit": 28.35,
+        "add_file": 21.09,
+        "delete_file": 17.12,
+        "rename_file": 18.74,
+        "rollback": 17.7
+      },
+      "checks": 18,
+      "misses": 0,
+      "miss_rate_pct": 0.0,
+      "final_workspace_revision": 16
+    },
+    {
+      "file_count": 1000,
+      "bytes_per_scan": 132000,
+      "initial_scan_ms": 766.69,
+      "p50_ms": 177.56,
+      "p95_ms": 200.84,
+      "per_op_p50_ms": {
+        "no_change": 189.12,
+        "single_file_edit": 190.93,
+        "add_file": 181.96,
+        "delete_file": 176.51,
+        "rename_file": 179.82,
+        "rollback": 162.28
+      },
+      "checks": 18,
+      "misses": 0,
+      "miss_rate_pct": 0.0,
+      "final_workspace_revision": 16
+    },
+    {
+      "file_count": 10000,
+      "bytes_per_scan": 1320000,
+      "initial_scan_ms": 7907.59,
+      "p50_ms": 1914.96,
+      "p95_ms": 2025.71,
+      "per_op_p50_ms": {
+        "no_change": 1914.94,
+        "single_file_edit": 1920.0,
+        "add_file": 1996.5,
+        "delete_file": 1987.44,
+        "rename_file": 1887.95,
+        "rollback": 1910.42
+      },
+      "checks": 18,
+      "misses": 0,
+      "miss_rate_pct": 0.0,
+      "final_workspace_revision": 16
+    },
+    {
+      "file_count": 50000,
+      "bytes_per_scan": 6600000,
+      "initial_scan_ms": 39848.08,
+      "p50_ms": 10174.77,
+      "p95_ms": 13034.24,
+      "per_op_p50_ms": {
+        "no_change": 12428.69,
+        "single_file_edit": 13034.24,
+        "add_file": 9718.45,
+        "delete_file": 9340.17,
+        "rename_file": 10100.64,
+        "rollback": 10248.91
+      },
+      "checks": 6,
+      "misses": 0,
+      "miss_rate_pct": 0.0,
+      "final_workspace_revision": 6
+    }
+  ],
+  "recommendation": "Keep exact full-tree SHA-256 fingerprint for repos <= 1,000 files (<50ms/step); consider mtime+size incremental cache verified against full-tree hash only when targeting >= 10,000-file monorepos."
+}
