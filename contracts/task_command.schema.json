@@ -40,6 +40,24 @@
       "type": "string",
       "default": "/workspace"
     },
+    "base_commit": {
+      "type": ["string", "null"],
+      "description": "Immutable initial Git commit SHA for this task; preserved across pause/resume and worker takeover."
+    },
+    "verification": {
+      "type": ["object", "null"],
+      "description": "Verification policy and test commands required before marking a repair VERIFIED.",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["OPTIONAL", "STRICT_TESTS"],
+          "default": "OPTIONAL"
+        },
+        "verify_command": { "type": ["string", "null"] },
+        "regression_command": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    },
     "problem_statement": {
       "type": ["string", "null"]
     },

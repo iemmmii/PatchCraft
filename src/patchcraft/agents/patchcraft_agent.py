@@ -39,6 +39,7 @@ from patchcraft.contracts.checkpoint import (
 from patchcraft.contracts.command import ApprovalDecision, PolicyConfig
 from patchcraft.contracts.events import AgentEvent, EventType
 from patchcraft.guards.doom_loop import DoomLoopConfig, DoomLoopDetector
+from patchcraft.guards.feedback_advisor import FeedbackReplanAdvisor
 from patchcraft.guards.submission import SubmissionGuard, SubmissionGuardConfig
 from patchcraft.mcp.tool_search import ToolSearchRegistry, parse_mcp_call_command, parse_tool_search_command
 from patchcraft.memory.episodic import EpisodicMemoryStore, RepairLesson
@@ -131,6 +132,7 @@ class PatchCraftAgent(DefaultAgent):
         execution_epoch: int | None = None,
         worker_id: str | None = None,
         initial_seq_id: int = 0,
+        base_commit: str | None = None,
         config_class: type = PatchCraftAgentConfig,
         **kwargs: Any,
     ) -> None:
@@ -157,6 +159,7 @@ class PatchCraftAgent(DefaultAgent):
         self.budget_monitor = ContextBudgetMonitor(self.config.budget_monitor)
         self.plan_manager = PatchPlanManager()
         self.doom_loop_detector = DoomLoopDetector(self.config.doom_loop)
+        self.feedback_advisor = FeedbackReplanAdvisor()
         self.repo_map_generator = RepoMapGenerator(self.config.repo_map)
         self.tool_registry: ToolSearchRegistry | None = tool_registry
         self.memory_store: EpisodicMemoryStore | None = memory_store
@@ -164,6 +167,7 @@ class PatchCraftAgent(DefaultAgent):
         self.pre_finalize_hook: Callable[[dict[str, Any]], dict[str, Any]] | None = pre_finalize_hook
         self.execution_epoch: int | None = execution_epoch
         self.worker_id: str | None = worker_id
+        self.base_commit: str | None = base_commit
         self._initial_seq_id: int = max(0, int(initial_seq_id))
         self._current_task_text: str = ""
         self._executed_commands: list[str] = []
@@ -267,6 +271,7 @@ class PatchCraftAgent(DefaultAgent):
             task_id=self.task_id,
             checkpoint_id=checkpoint_id,
             parent_checkpoint_id=self.latest_checkpoint_id,
+            base_commit=self.base_commit,
             step_count=self.n_calls,
             seq_id=self._seq_id if seq_id_override is None else seq_id_override,
             status=status,
@@ -1206,6 +1211,7 @@ class PatchCraftAgent(DefaultAgent):
                 if editor_output.get("returncode") == 0 and not vcmd.startswith(("patchcraft-view ", "patchcraft-diff")):
                     self._consecutive_bash_commands.clear()
                     self.doom_loop_detector.reset_command_streak()
+                    self.feedback_advisor.mark_workspace_edited()
                 self.emit_event(
                     EventType.TOOL_RESULT,
                     {"tool_name": "structured_editor", "returncode": editor_output["returncode"]},
@@ -1344,6 +1350,25 @@ class PatchCraftAgent(DefaultAgent):
                 raise
 
             processed_result = self._post_process_tool_output(command, raw_result)
+            fb_decision = self.feedback_advisor.observe(
+                command,
+                returncode=int(processed_result.get("returncode", 0) or 0),
+                output_text=str(raw_result.get("output", "")),
+            )
+            if fb_decision is not None:
+                processed_result = dict(processed_result)
+                processed_result["output"] = (
+                    f"{processed_result.get('output', '')}\n\n{fb_decision.advisory}".lstrip()
+                )
+                self.emit_event(
+                    EventType.METRIC_UPDATE,
+                    {
+                        "kind": "test_feedback",
+                        "category": fb_decision.category,
+                        "prev_signature": fb_decision.prev_signature,
+                        "current_signature": fb_decision.current_signature,
+                    },
+                )
             self.emit_event(
                 EventType.TOOL_RESULT,
                 {
@@ -1465,31 +1490,36 @@ class PatchCraftAgent(DefaultAgent):
                     "error": str(hook_res.get("error") or fail_reason),
                     "verified": False,
                 }
-                if hook_res.get("artifact_sha256"):
-                    fail_extra["artifact_sha256"] = hook_res["artifact_sha256"]
+                for key in ("artifact_sha256", "base_commit", "repair_verdict", "verdict_reason"):
+                    if hook_res.get(key) is not None:
+                        fail_extra[key] = hook_res[key]
                 self.save_checkpoint(status=TaskStatus.FAILED)
-                self.emit_event(
-                    EventType.TASK_FAILED,
-                    {
-                        "exit_status": fail_status,
-                        "reason": fail_reason,
-                        "error": fail_extra["error"],
-                        "verified": False,
-                        "metrics": self.metrics.model_dump(mode="json"),
-                    },
-                )
+                failed_payload: dict[str, Any] = {
+                    "exit_status": fail_status,
+                    "reason": fail_reason,
+                    "error": fail_extra["error"],
+                    "verified": False,
+                    "metrics": self.metrics.model_dump(mode="json"),
+                }
+                for key in ("artifact_sha256", "base_commit", "repair_verdict", "verdict_reason"):
+                    if fail_extra.get(key) is not None:
+                        failed_payload[key] = fail_extra[key]
+                self.emit_event(EventType.TASK_FAILED, failed_payload)
                 self.save(self.config.output_path)
                 return fail_extra
-            for key in ("artifact_sha256", "base_commit", "verified", "patch_empty"):
+            for key in ("artifact_sha256", "base_commit", "verified", "patch_empty", "repair_verdict", "verdict_reason"):
                 if key in hook_res:
                     deliverable_meta[key] = hook_res[key]
                     result[key] = hook_res[key]
 
         self.save_checkpoint(status=TaskStatus.COMPLETED)
+        verdict_str = str(deliverable_meta.get("repair_verdict") or "")
+        memory_blocked_verdicts = {"NO_CHANGES", "VERIFICATION_FAILED", "ARTIFACT_FAILED", "SUBMITTED_UNVERIFIED"}
         should_record_memory = (
             self.config.enable_episodic_memory
             and self.memory_store is not None
             and deliverable_meta.get("verified", True) is not False
+            and verdict_str.upper() not in memory_blocked_verdicts
         )
         if should_record_memory:
             verify_keywords = (
@@ -1695,6 +1725,8 @@ class PatchCraftAgent(DefaultAgent):
         self.cost = state.metrics.cost_usd
         self._seq_id = max(state.seq_id, min_seq_id or 0)
         self.latest_checkpoint_id = state.checkpoint_id
+        if not self.base_commit and state.base_commit:
+            self.base_commit = state.base_commit
         self.todo_items = list(state.todo_items)
         self.externalized_outputs = dict(state.externalized_outputs)
         self.recent_error_signatures = list(state.recent_error_signatures)

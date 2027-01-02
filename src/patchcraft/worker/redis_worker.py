@@ -15,15 +15,45 @@ import requests
 from patchcraft.agents.patchcraft_agent import PatchCraftAgent
 from patchcraft.checkpoint.http_store import HttpCheckpointStore
 from patchcraft.checkpoint.store import CheckpointStore, LocalFileCheckpointStore
-from patchcraft.contracts.command import CommandType, TaskCommand
+from patchcraft.contracts.command import CommandType, TaskCommand, VerificationMode
 from patchcraft.contracts.events import EventType
 from patchcraft.environments.attachable_docker import AttachableDockerEnvironment
-from patchcraft.environments.patch_export import PatchExportResult, capture_base_commit, export_git_patch
+from patchcraft.environments.patch_export import (
+    PatchExportResult,
+    capture_base_commit,
+    export_git_patch,
+    verify_commit_exists,
+)
 from patchcraft.sinks.base import CompositeEventSink, EventSink
 from patchcraft.sinks.jsonl import JsonlEventSink
 from patchcraft.sinks.redis_stream import RedisStreamEventSink
+from patchcraft.worker.verifier_hook import run_default_patch_verification
 
 logger = logging.getLogger("patchcraft.worker")
+
+# Atomic Redis Lua scripts eliminating TOCTOU race between XPENDING ownership check and XCLAIM/XACK (P0-3 / F15).
+_LUA_OWNED_RENEW = """
+local pending = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[3], ARGV[3], 1)
+if not pending or #pending == 0 then
+    return 0
+end
+if pending[1][2] ~= ARGV[2] then
+    return 0
+end
+redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[2], 0, ARGV[3], 'JUSTID')
+return 1
+"""
+
+_LUA_OWNED_ACK = """
+local pending = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[3], ARGV[3], 1)
+if not pending or #pending == 0 then
+    return 0
+end
+if pending[1][2] ~= ARGV[2] then
+    return 0
+end
+return redis.call('XACK', KEYS[1], ARGV[1], ARGV[3])
+"""
 
 DEFAULT_CLOUD_SYSTEM_TEMPLATE = """\
 You are PatchCraft, an autonomous software engineering agent managed by CraftRuntime.
@@ -48,6 +78,10 @@ class LeaseAcquisitionTransientError(RuntimeError):
     """Raised when CraftRuntime cannot be reached to acquire an execution lease after bounded retries."""
 
 
+class BaseCommitUnavailableError(RuntimeError):
+    """Raised when a RESUME command cannot verify or recover the task's immutable original base_commit."""
+
+
 class PatchCraftRedisWorker:
     """Stateless distributed Python worker consuming TaskCommands from CraftRuntime via Redis Stream."""
 
@@ -62,13 +96,14 @@ class PatchCraftRedisWorker:
         checkpoint_store: CheckpointStore | None = None,
         control_plane_url: str | None = None,
         internal_token: str | None = None,
-        max_concurrency: int = 4,
+        max_concurrency: int = 1,
         supported_models: list[str] | None = None,
         capabilities: list[str] | None = None,
         lease_renew_interval_s: float = 20.0,
         require_execution_lease: bool | None = None,
         lease_claim_retries: int = 2,
         lease_claim_backoff_s: float = 0.2,
+        enable_default_verifier: bool = True,
         local_archive_dir: Path | str | None = None,
         model_factory: Callable[[TaskCommand], Any] | None = None,
         fast_model_factory: Callable[[TaskCommand], Any] | None = None,
@@ -91,6 +126,8 @@ class PatchCraftRedisWorker:
         )
         self.lease_claim_retries = max(0, int(lease_claim_retries))
         self.lease_claim_backoff_s = max(0.01, float(lease_claim_backoff_s))
+        self.enable_default_verifier = bool(enable_default_verifier)
+        self._reclaim_cursor: str = "0-0"
         self._state_lock = threading.Lock()
         self._active_task_ids: set[str] = set()
         self.active_tasks = 0
@@ -225,6 +262,56 @@ class PatchCraftRedisWorker:
             return capture_base_commit(local_repo)
         return None
 
+    def _resolve_immutable_base_commit(self, cmd: TaskCommand, env: Any, local_repo: str | None) -> str | None:
+        """P0-2 & F13: Preserve original base_commit across pause/resume/in-task commits; never silently reset to HEAD."""
+        if cmd.base_commit and cmd.base_commit.strip():
+            base = cmd.base_commit.strip()
+            if local_repo and (Path(local_repo) / ".git").exists() and not verify_commit_exists(local_repo, base):
+                raise BaseCommitUnavailableError(
+                    f"Specified base_commit '{base}' does not exist in workspace '{local_repo}'."
+                )
+            return base
+
+        if cmd.command_type == CommandType.RESUME and cmd.checkpoint_ref:
+            ckpt_base: str | None = None
+            try:
+                ckpt = self._checkpoint_store.load(cmd.task_id, cmd.checkpoint_ref)
+                ckpt_base = getattr(ckpt, "base_commit", None)
+            except Exception:
+                ckpt_base = None
+            if ckpt_base and ckpt_base.strip():
+                base = ckpt_base.strip()
+                if local_repo and (Path(local_repo) / ".git").exists() and not verify_commit_exists(local_repo, base):
+                    raise BaseCommitUnavailableError(
+                        f"Checkpoint base_commit '{base}' is missing in workspace '{local_repo}'; refusing HEAD fallback."
+                    )
+                return base
+            if local_repo and (Path(local_repo) / ".git").exists():
+                raise BaseCommitUnavailableError(
+                    f"RESUME command for {cmd.task_id} lacks immutable base_commit in both TaskCommand and checkpoint "
+                    f"'{cmd.checkpoint_ref}'; refusing silent HEAD fallback."
+                )
+            return None
+
+        return self._capture_task_base_commit(env, local_repo)
+
+    def _resolve_verifier(
+        self,
+        cmd: TaskCommand,
+        local_repo: str | None,
+    ) -> Callable[[TaskCommand, PatchExportResult], dict[str, Any]] | None:
+        if self._patch_verifier is not None:
+            return self._patch_verifier
+        if (
+            self.enable_default_verifier
+            and cmd.verification is not None
+            and cmd.verification.verify_command
+            and local_repo is not None
+            and (Path(local_repo) / ".git").exists()
+        ):
+            return lambda c, exp: run_default_patch_verification(c, exp, local_repo)
+        return None
+
     def _export_task_patch(self, env: Any, local_repo: str | None, base_commit: str | None) -> PatchExportResult:
         ref = base_commit or "HEAD"
         if hasattr(env, "export_patch_result") and callable(env.export_patch_result):
@@ -233,7 +320,11 @@ class PatchCraftRedisWorker:
             return export_git_patch(local_repo, base_ref=ref, include_untracked=True)
         if hasattr(env, "export_patch") and callable(env.export_patch):
             try:
-                text = str(env.export_patch(base_ref=ref) if "base_ref" in env.export_patch.__code__.co_varnames else env.export_patch() or "")
+                text = str(
+                    env.export_patch(base_ref=ref)
+                    if "base_ref" in env.export_patch.__code__.co_varnames
+                    else env.export_patch() or ""
+                )
             except Exception as exc:
                 return PatchExportResult(ok=False, base_commit=ref, error=f"export_patch failed: {exc}")
             import hashlib
@@ -257,18 +348,24 @@ class PatchCraftRedisWorker:
         exit_extra: dict[str, Any],
         lease_lost: threading.Event | None,
     ) -> dict[str, Any]:
-        """P0 #2.1, #2.4, #2.5: Export & persist patch (+ optional verification) STRICTLY BEFORE TASK_FINISHED."""
+        """P0-1, P0-2, F17, F20: Export, persist, and independently verify STRICTLY BEFORE TASK_FINISHED."""
         if lease_lost is not None and lease_lost.is_set():
             return {
                 "ok": False,
                 "exit_status": "LeaseLost",
                 "reason": "execution_lease_lost_before_delivery",
+                "repair_verdict": "ARTIFACT_FAILED",
                 "error": "Worker lost PEL ownership before delivering artifacts.",
                 "verified": False,
             }
 
         has_uploader = hasattr(self._checkpoint_store, "upload_artifact")
-        if not has_uploader and self._patch_verifier is None:
+        verifier_fn = self._resolve_verifier(cmd, local_repo)
+        strict_mode = (
+            cmd.verification is not None and cmd.verification.mode == VerificationMode.STRICT_TESTS
+        )
+
+        if not has_uploader and verifier_fn is None and not strict_mode:
             return {"ok": True}
 
         export_res = self._export_task_patch(env, local_repo, base_commit)
@@ -277,6 +374,7 @@ class PatchCraftRedisWorker:
                 "ok": False,
                 "exit_status": "PatchExportFailed",
                 "reason": "patch_export_failed",
+                "repair_verdict": "ARTIFACT_FAILED",
                 "error": export_res.error,
                 "verified": False,
             }
@@ -284,6 +382,8 @@ class PatchCraftRedisWorker:
         effective_base = export_res.base_commit or base_commit or "HEAD"
         uploaded_sha = export_res.sha256
         is_verified = False
+        repair_verdict = "NO_CHANGES" if export_res.is_empty else "SUBMITTED_UNVERIFIED"
+        verdict_reason = ""
 
         if has_uploader and not export_res.is_empty:
             try:
@@ -301,25 +401,42 @@ class PatchCraftRedisWorker:
                     "ok": False,
                     "exit_status": "ArtifactDeliveryFailed",
                     "reason": "patch_upload_failed",
+                    "repair_verdict": "ARTIFACT_FAILED",
                     "error": f"Failed uploading changes.patch: {exc}",
                     "verified": False,
                 }
 
-        if self._patch_verifier is not None:
+        if verifier_fn is not None:
             try:
-                ver_res = dict(self._patch_verifier(cmd, export_res) or {})
+                ver_res = dict(verifier_fn(cmd, export_res) or {})
             except Exception as exc:
                 ver_res = {"verified": False, "error": f"Verifier exception: {exc}", "exit_code": 1}
 
             ver_ok = bool(ver_res.get("verified", False))
+            already_resolved = bool(ver_res.get("already_resolved", False)) and export_res.is_empty and ver_ok
+            repair_verdict = (
+                "ALREADY_RESOLVED"
+                if already_resolved
+                else (
+                    "VERIFIED"
+                    if ver_ok
+                    else str(ver_res.get("repair_verdict") or ("NO_CHANGES" if export_res.is_empty else "VERIFICATION_FAILED"))
+                )
+            )
             ver_payload = {
                 "task_id": cmd.task_id,
                 "base_commit": effective_base,
                 "patch_sha256": uploaded_sha,
                 "verified": ver_ok,
+                "already_resolved": already_resolved,
+                "repair_verdict": repair_verdict,
                 "verify_command": ver_res.get("verify_command", ""),
+                "regression_command": ver_res.get("regression_command", ""),
                 "pre_test_exit_code": ver_res.get("pre_test_exit_code"),
                 "post_test_exit_code": ver_res.get("post_test_exit_code", ver_res.get("exit_code")),
+                "regression_exit_code": ver_res.get("regression_exit_code"),
+                "environment": ver_res.get("environment", ""),
+                "verifier_version": ver_res.get("verifier_version", "1.0"),
                 "error": ver_res.get("error", ""),
             }
             if has_uploader:
@@ -331,13 +448,14 @@ class PatchCraftRedisWorker:
                         filename="verification.json",
                         verified=ver_ok,
                         base_commit=effective_base,
-                        target_patch_sha256=uploaded_sha,
+                        target_patch_sha256=uploaded_sha if not export_res.is_empty else None,
                     )
                 except Exception as exc:
                     return {
                         "ok": False,
                         "exit_status": "ArtifactDeliveryFailed",
                         "reason": "verification_upload_failed",
+                        "repair_verdict": "ARTIFACT_FAILED",
                         "error": f"Failed uploading verification.json: {exc}",
                         "verified": False,
                     }
@@ -346,17 +464,42 @@ class PatchCraftRedisWorker:
                     "ok": False,
                     "exit_status": "VerificationFailed",
                     "reason": "independent_verification_failed",
+                    "repair_verdict": repair_verdict,
                     "error": str(ver_res.get("error") or "Independent patch verification failed."),
                     "artifact_sha256": uploaded_sha,
+                    "base_commit": effective_base,
                     "verified": False,
                 }
             is_verified = True
+            verdict_reason = (
+                "Clean base_commit already satisfies target acceptance tests"
+                if already_resolved
+                else f"Patch {uploaded_sha[:12]} passed target verification"
+            )
+        elif strict_mode:
+            return {
+                "ok": False,
+                "exit_status": "VerifierMissing",
+                "reason": "verifier_missing_for_strict_task",
+                "repair_verdict": "VERIFICATION_FAILED",
+                "error": "STRICT_TESTS task requires an active verifier and verify_command.",
+                "artifact_sha256": uploaded_sha,
+                "base_commit": effective_base,
+                "verified": False,
+            }
+        else:
+            verdict_reason = (
+                "Empty diff without baseline resolution proof"
+                if export_res.is_empty
+                else "Patch persisted without independent verification (mode=OPTIONAL)"
+            )
 
         if has_uploader and not export_res.is_empty:
             summary_md = (
                 f"# Deliverable Summary — `{cmd.task_id}`\n\n"
                 f"- **Base Commit**: `{effective_base}`\n"
                 f"- **Patch SHA-256**: `{uploaded_sha}`\n"
+                f"- **Repair Verdict**: `{repair_verdict}`\n"
                 f"- **Verified**: `{is_verified}`\n"
                 f"- **Worker**: `{self.consumer_name}`\n"
             )
@@ -378,6 +521,8 @@ class PatchCraftRedisWorker:
             "base_commit": effective_base,
             "verified": is_verified,
             "patch_empty": export_res.is_empty,
+            "repair_verdict": repair_verdict,
+            "verdict_reason": verdict_reason,
         }
 
     def handle_command(
@@ -391,13 +536,92 @@ class PatchCraftRedisWorker:
             logger.info("Received CANCEL for task %s", cmd.task_id)
             return {"exit_status": "Cancelled", "task_id": cmd.task_id}
 
+        if lease_lost is not None and lease_lost.is_set():
+            return {"exit_status": "LeaseLost", "task_id": cmd.task_id}
+
         # P0 #2.3: Acquire execution lease BEFORE constructing model/env or executing any step!
         claimed_epoch, claimed_last_seq = self._acquire_execution_lease_strict(cmd.task_id)
-
+        local_repo = cmd.repo_path if cmd.repo_path and Path(cmd.repo_path).is_dir() else None
         sink = self._build_event_sink(cmd.task_id)
+
+        # P0-1 & F17: Fail fast BEFORE burning LLM budget when STRICT_TESTS lacks a verifier!
+        strict_mode = (
+            cmd.verification is not None and cmd.verification.mode == VerificationMode.STRICT_TESTS
+        )
+        if strict_mode and self._resolve_verifier(cmd, local_repo) is None:
+            from patchcraft.contracts.events import AgentEvent
+
+            err_msg = (
+                "STRICT_TESTS policy requires a configured verifier and verify_command "
+                "(aborted before LLM execution to avoid wasted token budget)."
+            )
+            sink.emit(
+                AgentEvent(
+                    task_id=cmd.task_id,
+                    seq_id=claimed_last_seq + 1,
+                    step_count=0,
+                    event_type=EventType.TASK_FAILED,
+                    trace_id=getattr(cmd, "trace_id", None),
+                    execution_epoch=claimed_epoch,
+                    worker_id=self.consumer_name if claimed_epoch is not None else None,
+                    payload={
+                        "exit_status": "VerifierMissing",
+                        "reason": "verifier_missing_for_strict_task",
+                        "repair_verdict": "VERIFICATION_FAILED",
+                        "error": err_msg,
+                        "verified": False,
+                    },
+                )
+            )
+            sink.flush()
+            sink.close()
+            return {
+                "exit_status": "VerifierMissing",
+                "reason": "verifier_missing_for_strict_task",
+                "repair_verdict": "VERIFICATION_FAILED",
+                "error": err_msg,
+                "verified": False,
+            }
+
+        env = self._env_factory(cmd)
+        try:
+            base_commit = self._resolve_immutable_base_commit(cmd, env, local_repo)
+        except BaseCommitUnavailableError as base_exc:
+            from patchcraft.contracts.events import AgentEvent
+
+            sink.emit(
+                AgentEvent(
+                    task_id=cmd.task_id,
+                    seq_id=claimed_last_seq + 1,
+                    step_count=0,
+                    event_type=EventType.TASK_FAILED,
+                    trace_id=getattr(cmd, "trace_id", None),
+                    execution_epoch=claimed_epoch,
+                    worker_id=self.consumer_name if claimed_epoch is not None else None,
+                    payload={
+                        "exit_status": "BaseCommitUnavailable",
+                        "reason": "base_commit_unavailable",
+                        "repair_verdict": "ARTIFACT_FAILED",
+                        "error": str(base_exc),
+                        "verified": False,
+                    },
+                )
+            )
+            sink.flush()
+            sink.close()
+            cleanup = getattr(env, "cleanup", None)
+            if callable(cleanup):
+                cleanup()
+            return {
+                "exit_status": "BaseCommitUnavailable",
+                "reason": "base_commit_unavailable",
+                "repair_verdict": "ARTIFACT_FAILED",
+                "error": str(base_exc),
+                "verified": False,
+            }
+
         model = self._model_factory(cmd)
         fast_model = self._fast_model_factory(cmd) if self._fast_model_factory is not None else None
-        env = self._env_factory(cmd)
 
         def _cancel_probe() -> bool:
             if lease_lost is not None and lease_lost.is_set():
@@ -406,8 +630,6 @@ class PatchCraftRedisWorker:
                 return bool(self._checkpoint_store.send_heartbeat(cmd.task_id))
             return False
 
-        local_repo = cmd.repo_path if cmd.repo_path and Path(cmd.repo_path).is_dir() else None
-        base_commit = self._capture_task_base_commit(env, local_repo)
         from patchcraft.guards.submission import SubmissionGuardConfig
 
         agent = PatchCraftAgent(
@@ -423,6 +645,7 @@ class PatchCraftRedisWorker:
             execution_epoch=claimed_epoch,
             worker_id=self.consumer_name if claimed_epoch is not None else None,
             initial_seq_id=claimed_last_seq,
+            base_commit=base_commit,
             task_id=cmd.task_id,
             trace_id=getattr(cmd, "trace_id", None),
             step_limit=cmd.limits.max_steps,
@@ -471,16 +694,10 @@ class PatchCraftRedisWorker:
             if callable(cleanup):
                 cleanup()
 
-    def _owns_pel_message(self, stream_name: str, msg_id: Any) -> bool | None:
-        """Verify via Redis XPENDING that `msg_id` is still owned by this consumer before renewing or ACKing.
-
-        Returns:
-          - True if PEL confirms this consumer owns `msg_id`
-          - False if another consumer reclaimed it or it was already ACKed
-          - None if the Redis client/mock does not expose `xpending_range`
-        """
+    def _owns_pel_message(self, stream_name: str, msg_id: Any) -> str:
+        """Verify PEL ownership status cleanly: returns 'OWNED', 'LOST', 'UNKNOWN', or 'UNSUPPORTED'."""
         if not hasattr(self._redis, "xpending_range"):
-            return None
+            return "UNSUPPORTED"
         try:
             entries = self._redis.xpending_range(
                 stream_name,
@@ -490,15 +707,86 @@ class PatchCraftRedisWorker:
                 count=1,
             )
         except Exception as exc:
-            logger.debug("XPENDING ownership probe failed for %s: %s", msg_id, exc)
-            return None
+            logger.warning("XPENDING ownership probe uncertain for %s (fail-closed): %s", msg_id, exc)
+            return "UNKNOWN"
         if not entries:
-            return False
+            return "LOST"
         first = entries[0]
         owner = first.get("consumer") if isinstance(first, dict) else getattr(first, "consumer", None)
         if isinstance(owner, bytes):
             owner = owner.decode("utf-8", errors="replace")
-        return str(owner) == self.consumer_name
+        return "OWNED" if str(owner) == self.consumer_name else "LOST"
+
+    def _atomic_renew_pel(self, stream_name: str, msg_id: Any) -> str:
+        """Atomically verify ownership and renew PEL idle timer via Redis Lua (P0-3 / F15 / F16).
+
+        Returns 'RENEWED', 'LOST', or 'UNKNOWN' (never steals or acts on uncertain ownership!).
+        """
+        if hasattr(self._redis, "eval"):
+            try:
+                res = self._redis.eval(
+                    _LUA_OWNED_RENEW,
+                    1,
+                    stream_name,
+                    self.consumer_group,
+                    self.consumer_name,
+                    str(msg_id),
+                )
+                return "RENEWED" if int(res or 0) == 1 else "LOST"
+            except Exception as exc:
+                logger.warning("Atomic Lua PEL renewal uncertain for %s (fail-closed): %s", msg_id, exc)
+                return "UNKNOWN"
+
+        status = self._owns_pel_message(stream_name, msg_id)
+        if status == "LOST":
+            return "LOST"
+        if status == "UNKNOWN":
+            return "UNKNOWN"
+        try:
+            if hasattr(self._redis, "xclaim"):
+                self._redis.xclaim(
+                    stream_name,
+                    self.consumer_group,
+                    self.consumer_name,
+                    min_idle_time=0,
+                    message_ids=[msg_id],
+                )
+            return "RENEWED"
+        except Exception as exc:
+            logger.debug("PEL XCLAIM lease refresh failed for %s: %s", msg_id, exc)
+            return "UNKNOWN"
+
+    def _atomic_ack_if_owned(self, stream_name: str, msg_id: Any, lease_lost: threading.Event) -> bool:
+        """Atomically verify ownership and XACK via Redis Lua; fail-closed on UNKNOWN or LOST (F15 / F16)."""
+        if lease_lost.is_set():
+            return False
+        if hasattr(self._redis, "eval"):
+            try:
+                res = self._redis.eval(
+                    _LUA_OWNED_ACK,
+                    1,
+                    stream_name,
+                    self.consumer_group,
+                    self.consumer_name,
+                    str(msg_id),
+                )
+                if int(res or 0) >= 1:
+                    return True
+                lease_lost.set()
+                return False
+            except Exception as exc:
+                logger.warning("Atomic Lua XACK uncertain for %s; refusing blind XACK (F16): %s", msg_id, exc)
+                return False
+
+        status = self._owns_pel_message(stream_name, msg_id)
+        if status == "LOST":
+            lease_lost.set()
+            return False
+        if status == "UNKNOWN":
+            # F16: Never blindly ACK when ownership cannot be confirmed!
+            return False
+        self._redis.xack(stream_name, self.consumer_group, msg_id)
+        return True
 
     def _start_pel_lease_renewer(
         self,
@@ -512,8 +800,8 @@ class PatchCraftRedisWorker:
 
         def _renew() -> None:
             while not stop_ev.wait(interval):
-                owned = self._owns_pel_message(stream_name, msg_id)
-                if owned is False:
+                outcome = self._atomic_renew_pel(stream_name, msg_id)
+                if outcome == "LOST":
                     logger.warning(
                         "Worker %s lost PEL ownership of %s (task %s); stopping renewal without reclaiming.",
                         self.consumer_name,
@@ -522,17 +810,9 @@ class PatchCraftRedisWorker:
                     )
                     lease_lost.set()
                     return
-                try:
-                    if hasattr(self._redis, "xclaim"):
-                        self._redis.xclaim(
-                            stream_name,
-                            self.consumer_group,
-                            self.consumer_name,
-                            min_idle_time=0,
-                            message_ids=[msg_id],
-                        )
-                except Exception as exc:
-                    logger.debug("PEL XCLAIM lease refresh failed for %s: %s", msg_id, exc)
+                if outcome == "UNKNOWN":
+                    # F16: Fail-closed — do not renew or reclaim while ownership is unknown; retry on next tick
+                    continue
                 try:
                     if hasattr(self._checkpoint_store, "send_heartbeat"):
                         self._checkpoint_store.send_heartbeat(task_id)
@@ -543,16 +823,6 @@ class PatchCraftRedisWorker:
         t.start()
         return stop_ev, t
 
-    def _ack_if_still_owned(self, stream_name: str, msg_id: Any, lease_lost: threading.Event) -> bool:
-        if lease_lost.is_set():
-            return False
-        owned = self._owns_pel_message(stream_name, msg_id)
-        if owned is False:
-            lease_lost.set()
-            return False
-        self._redis.xack(stream_name, self.consumer_group, msg_id)
-        return True
-
     def _process_stream_entry(self, stream_name: str, msg_id: Any, fields: dict[Any, Any]) -> bool:
         raw_payload = fields.get("payload") or fields.get(b"payload")
         if isinstance(raw_payload, bytes):
@@ -561,6 +831,16 @@ class PatchCraftRedisWorker:
         lease_thread: threading.Thread | None = None
         lease_lost = threading.Event()
         try:
+            # P0-3 pre-execution ownership check: abort before invoking LLM if message already lost ownership!
+            pre_status = self._owns_pel_message(stream_name, msg_id)
+            if pre_status == "LOST":
+                logger.warning("Skipping command %s: PEL ownership already transferred before start.", msg_id)
+                lease_lost.set()
+                return False
+            if pre_status == "UNKNOWN":
+                logger.warning("Deferring command %s: PEL ownership uncertain before start (F16).", msg_id)
+                return False
+
             if not raw_payload:
                 raise ValueError(f"Missing 'payload' field in command entry {msg_id}")
             cmd = TaskCommand.model_validate_json(str(raw_payload))
@@ -571,11 +851,11 @@ class PatchCraftRedisWorker:
                 if "lease_lost" not in str(type_exc):
                     raise
                 self.handle_command(cmd)
-            self._ack_if_still_owned(stream_name, msg_id, lease_lost)
-            return not lease_lost.is_set()
+            acked = self._atomic_ack_if_owned(stream_name, msg_id, lease_lost)
+            return acked and not lease_lost.is_set()
         except LeaseRejectedTerminalError as term_exc:
             logger.info("Skipping stale/terminal command %s (%s); acknowledging cleanly.", msg_id, term_exc)
-            self._ack_if_still_owned(stream_name, msg_id, lease_lost)
+            self._atomic_ack_if_owned(stream_name, msg_id, lease_lost)
             return False
         except LeaseAcquisitionTransientError as trans_exc:
             logger.warning(
@@ -585,9 +865,9 @@ class PatchCraftRedisWorker:
             )
             return False
         except Exception as exc:
-            if lease_lost.is_set() or self._owns_pel_message(stream_name, msg_id) is False:
+            if lease_lost.is_set() or self._owns_pel_message(stream_name, msg_id) in ("LOST", "UNKNOWN"):
                 logger.warning(
-                    "Worker %s lost ownership of %s during failure (%s); skipping DLQ & XACK.",
+                    "Worker %s does not hold confirmed ownership of %s during failure (%s); skipping DLQ & XACK.",
                     self.consumer_name,
                     msg_id,
                     exc,
@@ -603,7 +883,7 @@ class PatchCraftRedisWorker:
                     "payload": str(raw_payload or "")[:4000],
                 },
             )
-            self._ack_if_still_owned(stream_name, msg_id, lease_lost)
+            self._atomic_ack_if_owned(stream_name, msg_id, lease_lost)
             return False
         finally:
             if lease_stop is not None:
@@ -699,19 +979,31 @@ class PatchCraftRedisWorker:
                     processed += 1
         return processed
 
-    def reclaim_stale_pending(self, *, min_idle_ms: int = 60_000, count: int = 5) -> int:
-        """Reclaim orphaned PEL commands left behind by crashed worker pods via Redis XAUTOCLAIM (disabled when draining)."""
+    def reclaim_stale_pending(self, *, min_idle_ms: int = 60_000, count: int = 1) -> int:
+        """Reclaim orphaned PEL commands left behind by crashed worker pods via Redis XAUTOCLAIM.
+
+        Serial-safe by default (`count=1` capped to `max_concurrency`, P0-3 / F14) with persistent
+        scan cursor advancement and automatic disablement while draining.
+        """
         if self.draining:
             return 0
+        effective_count = max(1, min(int(count), self.max_concurrency))
         res = self._redis.xautoclaim(
             self.command_stream,
             self.consumer_group,
             self.consumer_name,
             min_idle_time=min_idle_ms,
-            start_id="0-0",
-            count=count,
+            start_id=self._reclaim_cursor,
+            count=effective_count,
         )
-        messages = res[1] if isinstance(res, (tuple, list)) and len(res) >= 2 else []
+        if isinstance(res, (tuple, list)) and len(res) >= 2:
+            next_cursor = res[0]
+            if isinstance(next_cursor, bytes):
+                next_cursor = next_cursor.decode("utf-8", errors="replace")
+            self._reclaim_cursor = str(next_cursor or "0-0")
+            messages = res[1]
+        else:
+            messages = []
         reclaimed = 0
         for msg_id, fields in messages:
             if self._process_stream_entry(self.command_stream, msg_id, fields):

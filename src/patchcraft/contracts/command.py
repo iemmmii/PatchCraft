@@ -13,6 +13,19 @@ class CommandType(str, Enum):
     CANCEL = "CANCEL"
 
 
+class VerificationMode(str, Enum):
+    OPTIONAL = "OPTIONAL"
+    STRICT_TESTS = "STRICT_TESTS"
+
+
+class VerificationConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: VerificationMode = VerificationMode.OPTIONAL
+    verify_command: str | None = None
+    regression_command: str | None = None
+
+
 class ApprovalDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -61,6 +74,8 @@ class TaskCommand(BaseModel):
     issued_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     container_id: str | None = None
     repo_path: str = "/workspace"
+    base_commit: str | None = None
+    verification: VerificationConfig | None = None
     problem_statement: str | None = None
     checkpoint_ref: str | None = None
     approval_decision: ApprovalDecision | None = None

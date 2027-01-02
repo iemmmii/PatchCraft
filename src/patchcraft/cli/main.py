@@ -50,9 +50,9 @@ def worker(
         help="Optional X-Craft-Internal-Token shared secret for CraftRuntime /internal/** endpoints",
     ),
     max_concurrency: int = typer.Option(
-        4,
+        1,
         envvar="PATCHCRAFT_MAX_CONCURRENCY",
-        help="Maximum concurrent tasks advertised in V13/V14 worker registry",
+        help="Actual concurrent task capacity advertised in V13/V14 worker registry (1 for serial loop)",
     ),
     capabilities: str = typer.Option(
         "treesitter,lsp-diagnostics,git-worktree,python-3.13",
@@ -102,7 +102,7 @@ def worker(
         while True:
             try:
                 if tick % 30 == 0 and not w.draining:
-                    w.reclaim_stale_pending(min_idle_ms=60_000, count=5)
+                    w.reclaim_stale_pending(min_idle_ms=60_000, count=1)
                 w.poll_once(block_ms=2000, count=1)
                 tick += 1
             except Exception as exc:

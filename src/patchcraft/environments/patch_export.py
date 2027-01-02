@@ -83,6 +83,15 @@ def capture_base_commit(repo_path: Path | str, *, ref: str = "HEAD") -> str | No
     return sha or None
 
 
+def verify_commit_exists(repo_path: Path | str, commit_sha: str) -> bool:
+    """Check whether an immutable base_commit SHA still exists in the git workspace before resume/export."""
+    root = Path(repo_path)
+    if not root.is_dir() or not commit_sha or not commit_sha.strip():
+        return False
+    res = _run_git(["cat-file", "-e", f"{commit_sha.strip()}^{{commit}}"], cwd=root)
+    return res.returncode == 0
+
+
 def export_git_patch(
     repo_path: Path | str,
     *,

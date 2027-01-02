@@ -171,10 +171,14 @@ class HttpCheckpointStore:
             return False
 
     def send_heartbeat(self, task_id: str) -> bool:
-        """Refresh worker liveness heartbeat on CraftRuntime and return True if cancellation was requested."""
+        """Refresh worker liveness heartbeat on CraftRuntime carrying fencing headers; return True if cancelled."""
         url = f"{self.base_url}/internal/tasks/{task_id}/heartbeat"
         try:
-            resp = self._session.post(url, headers=self._headers, timeout=min(5, self.timeout_sec))
+            resp = self._session.post(
+                url,
+                headers=self._headers_for_task(task_id),
+                timeout=min(5, self.timeout_sec),
+            )
             if resp.status_code != 200:
                 return False
             return bool(resp.json().get("cancel_requested", False))

@@ -39,16 +39,16 @@ PatchCraft/
 │       ├── contracts/              # Pydantic v2 models validated against contracts/*.schema.json
 │       ├── environments/           # AttachableDockerEnvironment & patch_export.py (isolated temp-index diff against fixed base_commit capturing untracked/delete/rename/binary/in-task commits), LocalWorkspaceEnvironment (process-tree timeout termination) & GitWorktreeManager
 │       ├── eval/                   # AblationEvalRunner, SweBenchLiteRunner, live_oss_swebench, HoldoutPatchVerifier, TrajectoryReplayVerifier ($0 replay), RunComparator (`diff-runs`), TrajectoryRegressionGate (`check-regression`), TrajectoryBottleneckAnalyzer (`profile-run`), EvalDashboardGenerator (`eval-dashboard`), EvalSuiteAuditor (`audit-evals`), TrajectoryAnalyzer (JSONL/NDJSON), PrReportGenerator & live DeepSeek benches
-│       ├── guards/                 # DoomLoopDetector (exact + near-duplicate circuit breaker), hard-failing SubmissionGuard, SemanticPatchReviewer, ApiBreakingChangeDetector (`check-breaking`), PatchHygieneChecker (`check-hygiene`) & diff-only PatchSecurityScanner
+│       ├── guards/                 # DoomLoopDetector (exact + near-duplicate circuit breaker & duration-normalized signatures), FeedbackReplanAdvisor (post-edit compile/same/regression test feedback), hard-failing SubmissionGuard, SemanticPatchReviewer, ApiBreakingChangeDetector, PatchHygieneChecker & diff-only PatchSecurityScanner
 │       ├── mcp/                    # Real JSON-RPC 2.0 Stdio/HTTP MCP Client, PatchCraftMcpServer & ToolSearchRegistry
 │       ├── memory/                 # BM25 cross-task EpisodicMemoryStore (dedup, prune, export/import bundle CLI) & trajectory lesson distillation
 │       ├── policy/                 # Hardened CommandPolicyGuard v2 (quote-evasion, cloud IMDS & script secret-exfil defense) & ApprovalRequired
 │       ├── sinks/                  # EventSink, JsonlEventSink & RedisStreamEventSink
 │       ├── subagent/               # Read-only ExplorationSubagentRunner
 │       ├── tools/                  # StructuredFileEditor (unique match + create_file + atomic apply_unified_diff + apply_batch + rollback), AstSymbolRenamer, PatchConflictAnalyzer (`check-conflicts`), NativeToolSchemaRegistry & pure-Git WorkspaceSnapshotManager
-│       └── worker/                 # Stateless dual-tier PatchCraftRedisWorker (fail-closed lease claim with 0 LLM calls on failure, ownership-verified XPENDING PEL lease-renewer & XACK guard, pre-TASK_FINISHED artifact export/upload/verification hook, execution_epoch/worker_id Redis event stamping & lastSeqId takeover continuity, drain-aware reclaim_stale_pending & formal CLI heartbeat daemon)
+│       └── worker/                 # Stateless PatchCraftRedisWorker + verifier_hook.py (atomic Redis Lua ownership renew/ack, fail-closed lease & unknown-ownership guard, serial count=1 reclaim with cursor advancement, immutable base_commit across pause/resume/in-task commits, default clean-worktree verifier with STRICT_TESTS fail-fast & ALREADY_RESOLVED/NO_CHANGES distinction, formal CLI heartbeat daemon)
 ├── Dockerfile                      # Production Python 3.12-slim distributed worker image (optional INSTALL_DOCKER_CLI arg)
-└── tests/patchcraft/               # 134 deterministic unit, fault-acceptance (F01-F12) & integration tests (dual-shell verified under real GNU Bash + Windows fallback shell)
+└── tests/patchcraft/               # 138 deterministic unit, fault-acceptance (F01-F20) & integration tests (dual-shell verified under real GNU Bash + Windows fallback shell)
 ```
 
 ---

@@ -69,6 +69,7 @@ class CheckpointState(BaseModel):
     task_id: str = Field(min_length=1)
     checkpoint_id: str = Field(min_length=1)
     parent_checkpoint_id: str | None = None
+    base_commit: str | None = None
     step_count: int = Field(default=0, ge=0)
     seq_id: int = Field(default=0, ge=0)
     status: TaskStatus = TaskStatus.RUNNING

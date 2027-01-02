@@ -30,6 +30,10 @@
     "parent_checkpoint_id": {
       "type": ["string", "null"]
     },
+    "base_commit": {
+      "type": ["string", "null"],
+      "description": "Immutable initial Git commit SHA for this task; restored verbatim across HITL pause/resume and worker recovery."
+    },
     "step_count": {
       "type": "integer",
       "minimum": 0

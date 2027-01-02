@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 _HEX_ADDR_RE = re.compile(r"0x[0-9a-fA-F]+")
 _TIMESTAMP_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b")
+_DURATION_RE = re.compile(r"\bin\s+\d+(?:\.\d+)?\s*(?:ms|s)\b", re.IGNORECASE)
 _WHITESPACE_RE = re.compile(r"\s+")
 _ERROR_LINE_RE = re.compile(
     r"(?:Error|Exception|FAILED|AssertionError|Caused by:|Traceback|\[ERROR\]|SyntaxError|cannot find symbol)",
@@ -75,6 +76,7 @@ class DoomLoopDetector:
         joined = "\n".join(focus)
         cleaned = _TIMESTAMP_RE.sub("<TS>", joined)
         cleaned = _HEX_ADDR_RE.sub("<ADDR>", cleaned)
+        cleaned = _DURATION_RE.sub("in <DUR>", cleaned)
         cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
         digest = hashlib.sha256(f"rc={returncode}|{cleaned}".encode("utf-8")).hexdigest()[:12]
         return f"err_{returncode}_{digest}"
