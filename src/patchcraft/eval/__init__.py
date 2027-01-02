@@ -31,6 +31,16 @@ from patchcraft.eval.replay_harness import (
     compute_patch_sha256,
 )
 from patchcraft.eval.suite_audit import EvalRunAuditItem, EvalSuiteAuditor, EvalSuiteAuditReport
+from patchcraft.eval.swebench_adapter import (
+    SweBenchInstance,
+    SweBenchInstanceResult,
+    SweBenchLiteRunner,
+    SweBenchProfileSummary,
+    SweBenchRunSummary,
+    load_swebench_instances,
+    load_swebench_jsonl,
+    write_swebench_predictions,
+)
 from patchcraft.eval.trajectory import (
     CacheBreakEvent,
     TrajectoryAnalyzer,
@@ -69,6 +79,11 @@ __all__ = [
     "RunComparisonReport",
     "RunSnapshot",
     "StepBottleneck",
+    "SweBenchInstance",
+    "SweBenchInstanceResult",
+    "SweBenchLiteRunner",
+    "SweBenchProfileSummary",
+    "SweBenchRunSummary",
     "TaskEvalResult",
     "TrajectoryAnalyzer",
     "TrajectoryBottleneckAnalyzer",
@@ -77,7 +92,10 @@ __all__ = [
     "TrajectoryReport",
     "TurnProfile",
     "compute_patch_sha256",
+    "load_swebench_instances",
+    "load_swebench_jsonl",
     "parse_diff_stats",
     "render_ablation_markdown",
     "summarize_profile",
+    "write_swebench_predictions",
 ]

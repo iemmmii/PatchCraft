@@ -16,6 +16,7 @@ from patchcraft.codebase.diagnostics import (
     check_treesitter_syntax,
     format_diagnostics,
 )
+from patchcraft.codebase.lsp_diagnostics import LspDiagnosticsClient, SemanticDiagnostic, StaticDiagnosticsEngine
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,7 @@ class EditResult:
     message: str
     backup_id: str | None = None
     diagnostics: list[DiagnosticIssue] = ()  # type: ignore[assignment]
+    semantic_warnings: list[str] = ()  # type: ignore[assignment]
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,7 @@ class BatchEditResult:
     message: str
     rolled_back: bool = False
     diagnostics: list[DiagnosticIssue] = ()  # type: ignore[assignment]
+    semantic_warnings: list[str] = ()  # type: ignore[assignment]
 
 
 def check_java_basic_syntax(file_path: Path) -> list[DiagnosticIssue]:
@@ -114,9 +117,20 @@ class StructuredFileEditor:
     and zero-turn post-edit syntax diagnostics for Python and Java files.
     """
 
-    def __init__(self, workspace_root: Path | str, *, backup_dirname: str = ".patchcraft_backups") -> None:
+    def __init__(
+        self,
+        workspace_root: Path | str,
+        *,
+        backup_dirname: str = ".patchcraft_backups",
+        enable_semantic_lint: bool = False,
+        semantic_lint_javac: bool = False,
+        lsp_client: LspDiagnosticsClient | None = None,
+    ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         self.backup_dir = self.workspace_root / backup_dirname
+        self.enable_semantic_lint = enable_semantic_lint
+        self.semantic_lint_javac = semantic_lint_javac
+        self.lsp_client = lsp_client
         self._backup_index: dict[str, tuple[Path, Path | None]] = {}
 
     def _resolve_safe(self, rel_or_abs: str | Path) -> Path:
@@ -184,9 +198,12 @@ class StructuredFileEditor:
 
         diagnostics = self._run_diagnostics(target)
         diag_text = format_diagnostics(diagnostics)
+        sem_warnings = self._run_semantic_lint([target]) if not diagnostics else []
         msg = f"Applied unique replacement to {target.relative_to(self.workspace_root)} (backup_id={backup_id})."
         if diag_text:
             msg = f"{msg}\n{diag_text}"
+        if sem_warnings:
+            msg = f"{msg}\n" + "\n".join(sem_warnings)
 
         return EditResult(
             ok=True,
@@ -194,6 +211,7 @@ class StructuredFileEditor:
             message=msg,
             backup_id=backup_id,
             diagnostics=diagnostics,
+            semantic_warnings=sem_warnings,
         )
 
     def create_file(self, file_path: str | Path, content: str, *, overwrite: bool = False) -> EditResult:
@@ -223,17 +241,21 @@ class StructuredFileEditor:
 
         diagnostics = self._run_diagnostics(target)
         diag_text = format_diagnostics(diagnostics)
+        sem_warnings = self._run_semantic_lint([target]) if not diagnostics else []
         rel = str(target.relative_to(self.workspace_root)).replace("\\", "/")
         verb = "Overwrote" if existed else "Created"
         msg = f"{verb} {rel} ({len(content.splitlines())} lines, backup_id={backup_id})."
         if diag_text:
             msg = f"{msg}\n{diag_text}"
+        if sem_warnings:
+            msg = f"{msg}\n" + "\n".join(sem_warnings)
         return EditResult(
             ok=True,
             file_path=rel,
             message=msg,
             backup_id=backup_id,
             diagnostics=diagnostics,
+            semantic_warnings=sem_warnings,
         )
 
     def rollback(self, backup_id: str) -> EditResult:
@@ -373,15 +395,19 @@ class StructuredFileEditor:
                 ),
             )
 
+        sem_warnings = self._run_semantic_lint(ordered_targets) if not all_diags else []
         msg = f"Committed atomic batch edit across {len(rel_files)} file(s): {', '.join(rel_files)}."
         if all_diags:
             msg = f"{msg}\n{format_diagnostics(all_diags)}"
+        if sem_warnings:
+            msg = f"{msg}\n" + "\n".join(sem_warnings)
         return BatchEditResult(
             ok=True,
             applied_files=rel_files,
             backup_ids=backup_ids,
             rolled_back=False,
             diagnostics=all_diags,
+            semantic_warnings=sem_warnings,
             message=msg,
         )
 
@@ -591,15 +617,19 @@ class StructuredFileEditor:
                 ),
             )
 
+        sem_warnings = self._run_semantic_lint(ordered_targets) if not all_diags else []
         msg = f"Applied unified diff atomically across {len(rel_files)} file(s): {', '.join(rel_files)}."
         if all_diags:
             msg = f"{msg}\n{format_diagnostics(all_diags)}"
+        if sem_warnings:
+            msg = f"{msg}\n" + "\n".join(sem_warnings)
         return BatchEditResult(
             ok=True,
             applied_files=rel_files,
             backup_ids=backup_ids,
             rolled_back=False,
             diagnostics=all_diags,
+            semantic_warnings=sem_warnings,
             message=msg,
         )
 
@@ -642,3 +672,38 @@ class StructuredFileEditor:
                 return ts_issues
             return check_java_basic_syntax(target)
         return check_syntax(target)
+
+    def _run_semantic_lint(self, targets: list[Path], *, max_items: int = 8) -> list[str]:
+        """Run fast non-blocking post-edit semantic diagnostics (Python AST, optional javac/LSP)."""
+        if not self.enable_semantic_lint and self.lsp_client is None:
+            return []
+        collected: list[SemanticDiagnostic] = []
+        engine: StaticDiagnosticsEngine | None = None
+        for target in targets:
+            if not target.is_file():
+                continue
+            suffix = target.suffix.lower()
+            if self.enable_semantic_lint:
+                if suffix == ".py":
+                    collected.extend(StaticDiagnosticsEngine.lint_python_semantics(target))
+                elif suffix == ".java" and self.semantic_lint_javac:
+                    if engine is None:
+                        engine = StaticDiagnosticsEngine(self.workspace_root)
+                    rep = engine.diagnose_file(target)
+                    collected.extend(rep.diagnostics)
+            if self.lsp_client is not None:
+                try:
+                    collected.extend(self.lsp_client.diagnose_file(target))
+                except Exception:
+                    pass
+        lines: list[str] = []
+        for d in collected[:max_items]:
+            try:
+                rel = str(Path(d.file_path).resolve().relative_to(self.workspace_root)).replace("\\", "/")
+            except ValueError:
+                rel = d.file_path
+            code_part = f" [{d.code}]" if d.code else ""
+            lines.append(f"[SEMANTIC LINT ADVISORY] {rel}:{d.line} ({d.severity}{code_part}) {d.message}")
+        if len(collected) > max_items:
+            lines.append(f"[SEMANTIC LINT ADVISORY] ... and {len(collected) - max_items} more diagnostic(s)")
+        return lines

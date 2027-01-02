@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import socket
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,7 @@ class PatchCraftRedisWorker:
         internal_token: str | None = None,
         max_concurrency: int = 4,
         supported_models: list[str] | None = None,
+        capabilities: list[str] | None = None,
         local_archive_dir: Path | str | None = None,
         model_factory: Callable[[TaskCommand], Any] | None = None,
         fast_model_factory: Callable[[TaskCommand], Any] | None = None,
@@ -66,8 +68,15 @@ class PatchCraftRedisWorker:
         self._internal_token = internal_token
         self.max_concurrency = max(1, int(max_concurrency))
         self.supported_models = list(supported_models or ["deepseek-chat"])
+        self.capabilities = list(capabilities or ["treesitter", "lsp-diagnostics", "git-worktree", "python-3.13"])
+        self._state_lock = threading.Lock()
+        self._active_task_ids: set[str] = set()
         self.active_tasks = 0
         self.draining = False
+        self._heartbeat_stop = threading.Event()
+        self._heartbeat_thread: threading.Thread | None = None
+        self.heartbeat_count = 0
+        self.heartbeat_errors = 0
         self.local_archive_dir = Path(local_archive_dir) if local_archive_dir else None
         self._checkpoint_store = checkpoint_store or (
             HttpCheckpointStore(control_plane_url, internal_token=internal_token)
@@ -186,6 +195,9 @@ class PatchCraftRedisWorker:
             },
         )
 
+        with self._state_lock:
+            self._active_task_ids.add(cmd.task_id)
+            self.active_tasks = len(self._active_task_ids)
         try:
             if cmd.command_type == CommandType.START:
                 return agent.run(cmd.problem_statement or "")
@@ -202,6 +214,9 @@ class PatchCraftRedisWorker:
             agent.emit_event(EventType.TASK_FAILED, {"error": str(exc), "exit_status": type(exc).__name__})
             raise
         finally:
+            with self._state_lock:
+                self._active_task_ids.discard(cmd.task_id)
+                self.active_tasks = len(self._active_task_ids)
             sink.flush()
             sink.close()
             cleanup = getattr(env, "cleanup", None)
@@ -241,6 +256,8 @@ class PatchCraftRedisWorker:
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if self._internal_token:
             headers["X-Craft-Internal-Token"] = self._internal_token
+        with self._state_lock:
+            active_now = self.active_tasks
         resp = requests.post(
             url,
             headers=headers,
@@ -249,15 +266,56 @@ class PatchCraftRedisWorker:
                 "hostname": socket.gethostname(),
                 "version": "0.1.0",
                 "supportedModels": self.supported_models,
+                "capabilities": self.capabilities,
                 "maxConcurrency": self.max_concurrency,
-                "activeTasks": self.active_tasks,
+                "activeTasks": active_now,
             },
             timeout=timeout_sec,
         )
         resp.raise_for_status()
         data = resp.json()
         self.draining = bool(data.get("draining", False))
+        self.heartbeat_count += 1
         return data
+
+    @property
+    def heartbeat_loop_running(self) -> bool:
+        return self._heartbeat_thread is not None and self._heartbeat_thread.is_alive()
+
+    def start_fleet_heartbeat_loop(self, *, interval_s: float = 15.0, timeout_sec: float = 5.0) -> threading.Thread:
+        """Start a daemon thread periodically reporting fleet liveness & syncing remote drain state."""
+        if self.heartbeat_loop_running and self._heartbeat_thread is not None:
+            return self._heartbeat_thread
+        self._heartbeat_stop.clear()
+        clamped_interval = max(0.05, float(interval_s))
+
+        def _beat_once() -> None:
+            try:
+                self.send_fleet_heartbeat(timeout_sec=timeout_sec)
+            except Exception as exc:
+                self.heartbeat_errors += 1
+                logger.warning("Fleet heartbeat failed for %s: %s", self.consumer_name, exc)
+
+        def _loop() -> None:
+            _beat_once()
+            while not self._heartbeat_stop.wait(clamped_interval):
+                _beat_once()
+
+        t = threading.Thread(
+            target=_loop,
+            name=f"patchcraft-hb-{self.consumer_name}",
+            daemon=True,
+        )
+        self._heartbeat_thread = t
+        t.start()
+        return t
+
+    def stop_fleet_heartbeat_loop(self, *, join_timeout_s: float = 2.0) -> None:
+        """Signal the background fleet heartbeat daemon to stop cleanly."""
+        self._heartbeat_stop.set()
+        if self._heartbeat_thread is not None and self._heartbeat_thread.is_alive():
+            self._heartbeat_thread.join(timeout=join_timeout_s)
+        self._heartbeat_thread = None
 
     def poll_once(self, *, block_ms: int = 1000, count: int = 1) -> int:
         """Consume up to `count` pending commands from Redis Stream, pausing cleanly when drained."""

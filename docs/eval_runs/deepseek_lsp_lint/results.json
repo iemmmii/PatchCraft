@@ -1,0 +1,140 @@
+{
+  "timestamp": "2027-01-02T02:38:42.567117+00:00",
+  "model": "deepseek/deepseek-chat",
+  "mode": "lsp_static_lint_complexity_hygiene_replay",
+  "exit_status": "Submitted",
+  "wall_time_sec": 10.658,
+  "used_lint": true,
+  "used_complexity": true,
+  "used_hygiene": true,
+  "used_review_approve": true,
+  "post_lint_clean": true,
+  "post_hygiene_clean": true,
+  "post_max_cyclomatic": 4,
+  "bottleneck_grade": "A",
+  "deterministic_replay": {
+    "source_task_id": "live_lsp_lint",
+    "expected_status": "Submitted",
+    "replayed_exit_status": "Submitted",
+    "status_matched": true,
+    "recorded_turns": 8,
+    "replayed_turns": 8,
+    "turns_aligned": true,
+    "replayed_patch_sha256": "df9037f058479fd0c04f6e6a7b9440b4be4c0515ef1be9145f4cba6b7f9ee503",
+    "expected_patch_sha256": "df9037f058479fd0c04f6e6a7b9440b4be4c0515ef1be9145f4cba6b7f9ee503",
+    "patch_matched": true,
+    "wall_time_sec": 1.102,
+    "api_cost_usd": 0.0,
+    "passed": true,
+    "error": ""
+  },
+  "security_scan_clean": true,
+  "trajectory_profile": {
+    "source_kind": "checkpoint",
+    "task_id": "live_lsp_lint",
+    "status": "COMPLETED",
+    "total_steps": 8,
+    "total_events": 0,
+    "seq_monotonic_ok": true,
+    "seq_anomalies": [],
+    "wall_duration_sec": 0.0,
+    "hitl_wait_sec": 0.0,
+    "prompt_tokens": 12829,
+    "cached_tokens": 11008,
+    "completion_tokens": 852,
+    "overall_cache_hit_pct": 85.8,
+    "cost_usd": 0.000817374,
+    "externalized_count": 0,
+    "externalized_chars_saved": 0,
+    "compaction_count": 0,
+    "compaction_tokens_saved": 0,
+    "doom_loop_triggers": 0,
+    "failed_tool_calls": 0,
+    "todos_total": 0,
+    "todos_done": 0,
+    "event_counts": {},
+    "turns": [
+      {
+        "turn_index": 1,
+        "prompt_tokens": 624,
+        "cached_tokens": 384,
+        "completion_tokens": 88,
+        "cache_hit_pct": 61.5,
+        "command_preview": "cat ledger/accumulator.py"
+      },
+      {
+        "turn_index": 2,
+        "prompt_tokens": 1020,
+        "cached_tokens": 640,
+        "completion_tokens": 78,
+        "cache_hit_pct": 62.7,
+        "command_preview": "cat tests/test_accumulator.py"
+      },
+      {
+        "turn_index": 3,
+        "prompt_tokens": 1275,
+        "cached_tokens": 1024,
+        "completion_tokens": 288,
+        "cache_hit_pct": 80.3,
+        "command_preview": "patchcraft-edit {\"path\": \"ledger/accumulator.py\", \"old_str\": \"from __future__ im"
+      },
+      {
+        "turn_index": 4,
+        "prompt_tokens": 1610,
+        "cached_tokens": 1408,
+        "completion_tokens": 41,
+        "cache_hit_pct": 87.5,
+        "command_preview": "cat ledger/accumulator.py"
+      },
+      {
+        "turn_index": 5,
+        "prompt_tokens": 1765,
+        "cached_tokens": 1536,
+        "completion_tokens": 85,
+        "cache_hit_pct": 87.0,
+        "command_preview": "patchcraft-lint ledger/accumulator.py"
+      },
+      {
+        "turn_index": 6,
+        "prompt_tokens": 2027,
+        "cached_tokens": 1792,
+        "completion_tokens": 70,
+        "cache_hit_pct": 88.4,
+        "command_preview": "patchcraft-hygiene"
+      },
+      {
+        "turn_index": 7,
+        "prompt_tokens": 2189,
+        "cached_tokens": 2048,
+        "completion_tokens": 38,
+        "cache_hit_pct": 93.6,
+        "command_preview": "patchcraft-review"
+      },
+      {
+        "turn_index": 8,
+        "prompt_tokens": 2319,
+        "cached_tokens": 2176,
+        "completion_tokens": 164,
+        "cache_hit_pct": 93.8,
+        "command_preview": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+      }
+    ],
+    "cache_breaks": [],
+    "warnings": []
+  },
+  "verification": {
+    "resolved": true,
+    "patch_applies_cleanly": true,
+    "touched_files": [
+      "ledger/accumulator.py"
+    ],
+    "disallowed_test_edits": [],
+    "diff_added_lines": 8,
+    "diff_deleted_lines": 9,
+    "total_churn": 17,
+    "test_returncode": 0,
+    "test_output": "...                                                                      [100%]\n3 passed in 0.02s\n",
+    "error": ""
+  },
+  "model_patch": "diff --git a/ledger/accumulator.py b/ledger/accumulator.py\nindex 82972c3..f3d0e34 100644\n--- a/ledger/accumulator.py\n+++ b/ledger/accumulator.py\n@@ -1,13 +1,12 @@\n from __future__ import annotations\n-import math\n \n-def record_entries(amounts: list[float], bucket: list[float] = []) -> list[float]:\n+\n+def record_entries(amounts: list[float], bucket: list[float] | None = None) -> list[float]:\n+    if bucket is None:\n+        bucket = []\n     for amt in amounts:\n-        try:\n-            val = float(amt)\n-            if val < 0:\n-                raise ValueError('negative amount not allowed')\n-            bucket.append(round(val, 2))\n-        except:\n-            continue\n+        val = float(amt)\n+        if val < 0:\n+            raise ValueError('negative amount not allowed')\n+        bucket.append(round(val, 2))\n     return bucket\n"
+}

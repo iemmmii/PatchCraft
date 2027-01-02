@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 os.environ.setdefault("MSWEA_SILENT_STARTUP", "1")
 
@@ -840,6 +841,64 @@ def doctor() -> None:
     typer.echo(f"  Bash        : {'OK (' + bash_bin + ')' if bash_bin else 'FALLBACK (shell)'}")
     typer.echo(f"  JDK (javac) : {'OK (' + str(jdk_dir) + ')' if jdk_dir else 'NOT FOUND'}")
     typer.echo(f"  API Config  : {'CONFIGURED' if env_present else 'NOT CONFIGURED (optional for offline tests)'}")
+
+
+@app.command("eval-swebench")
+def eval_swebench(
+    dataset: Path = typer.Argument(..., help="Path to SWE-bench / SWE-bench Lite JSONL dataset"),
+    output_dir: Path = typer.Option(Path("docs/eval_runs/swebench_lite"), "--out", "-o", help="Output directory"),
+    repo_cache: Path | None = typer.Option(None, "--repo-cache", help="Directory containing cloned git repo mirrors"),
+    profiles: str = typer.Option("v0_baseline,v3_full", "--profiles", help="Comma-separated profiles to run"),
+    model_name: str = typer.Option("deepseek/deepseek-chat", "--model", help="LiteLLM model identifier"),
+    limit: int | None = typer.Option(None, "--limit", help="Optional max number of instances to run"),
+    step_limit: int = typer.Option(18, "--step-limit", help="Max steps per instance"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Validate dataset & repo resolution without calling LLM"),
+) -> None:
+    """Run SWE-bench / SWE-bench Lite ablation (v0_baseline vs v3_full) and export official predictions.jsonl."""
+    from patchcraft.eval.swebench_adapter import SweBenchLiteRunner, load_swebench_instances
+
+    instances = load_swebench_instances(dataset, limit=limit)
+    runner = SweBenchLiteRunner(repo_cache_dir=repo_cache, step_limit=step_limit)
+    if dry_run:
+        typer.echo(f"Validated {len(instances)} SWE-bench instance(s) from {dataset}:")
+        for inst in instances:
+            try:
+                resolved = str(runner.resolve_repo_dir(inst))
+            except FileNotFoundError as exc:
+                resolved = f"MISSING ({exc})"
+            typer.echo(f"  - {inst.instance_id} | repo={inst.repo}@{inst.base_commit[:10]} | {resolved}")
+        return
+
+    import dotenv
+    import litellm
+    from minisweagent.models.litellm_model import LitellmModel
+
+    dotenv.load_dotenv(override=False)
+    api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+    if not api_key:
+        typer.echo("DEEPSEEK_API_KEY environment variable is required unless --dry-run is set.", err=True)
+        raise typer.Exit(code=2)
+    litellm.suppress_debug_info = True
+
+    prof_list = [p.strip() for p in profiles.split(",") if p.strip()]
+
+    def _factory(_profile: str, _inst: object) -> LitellmModel:
+        return LitellmModel(
+            model_name=model_name,
+            context_window=64_000,
+            cost_tracking="ignore_errors",
+            model_kwargs={"api_key": api_key, "temperature": 0.0},
+        )
+
+    summary = runner.run_dataset(
+        instances,
+        profiles=prof_list,
+        model_factory=_factory,
+        model_name=model_name,
+        dataset_name=dataset.stem,
+        output_dir=output_dir,
+    )
+    typer.echo(summary.to_markdown())
 
 
 @app.command()

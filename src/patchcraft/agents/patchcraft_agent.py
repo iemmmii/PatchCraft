@@ -82,6 +82,7 @@ class PatchCraftAgentConfig(AgentConfig):
     subagent: ExplorationSubagentConfig = Field(default_factory=ExplorationSubagentConfig)
     enable_mcp_tool_search: bool = True
     workspace_root_for_editor: str | None = None
+    enable_edit_semantic_lint: bool = True
     enable_episodic_memory: bool = False
     memory_top_k: int = 3
     memory_repo_name: str = ""
@@ -156,7 +157,12 @@ class PatchCraftAgent(DefaultAgent):
             else (Path(env.config.cwd).resolve() if isinstance(env, LocalWorkspaceEnvironment) else None)
         )
         self.file_editor: StructuredFileEditor | None = (
-            StructuredFileEditor(editor_root) if editor_root else None
+            StructuredFileEditor(
+                editor_root,
+                enable_semantic_lint=self.config.enable_edit_semantic_lint,
+            )
+            if editor_root
+            else None
         )
         self.snapshot_manager: WorkspaceSnapshotManager | None = (
             WorkspaceSnapshotManager(self.workspace_root) if self.workspace_root else None
