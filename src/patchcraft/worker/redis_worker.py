@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import logging
 import os
+import socket
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+import requests
 
 from patchcraft.agents.patchcraft_agent import PatchCraftAgent
 from patchcraft.checkpoint.http_store import HttpCheckpointStore
@@ -47,6 +50,8 @@ class PatchCraftRedisWorker:
         checkpoint_store: CheckpointStore | None = None,
         control_plane_url: str | None = None,
         internal_token: str | None = None,
+        max_concurrency: int = 4,
+        supported_models: list[str] | None = None,
         local_archive_dir: Path | str | None = None,
         model_factory: Callable[[TaskCommand], Any] | None = None,
         fast_model_factory: Callable[[TaskCommand], Any] | None = None,
@@ -58,6 +63,11 @@ class PatchCraftRedisWorker:
         self.consumer_group = consumer_group
         self.consumer_name = consumer_name
         self.control_plane_url = control_plane_url
+        self._internal_token = internal_token
+        self.max_concurrency = max(1, int(max_concurrency))
+        self.supported_models = list(supported_models or ["deepseek-chat"])
+        self.active_tasks = 0
+        self.draining = False
         self.local_archive_dir = Path(local_archive_dir) if local_archive_dir else None
         self._checkpoint_store = checkpoint_store or (
             HttpCheckpointStore(control_plane_url, internal_token=internal_token)
@@ -223,8 +233,36 @@ class PatchCraftRedisWorker:
             self._redis.xack(stream_name, self.consumer_group, msg_id)
             return False
 
+    def send_fleet_heartbeat(self, *, timeout_sec: float = 5.0) -> dict[str, Any]:
+        """Register/refresh this worker node in CraftRuntime V13 Worker Registry and sync remote drain state."""
+        if not self.control_plane_url:
+            return {"workerId": self.consumer_name, "draining": self.draining, "status": "LOCAL"}
+        url = f"{self.control_plane_url.rstrip('/')}/internal/workers/heartbeat"
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if self._internal_token:
+            headers["X-Craft-Internal-Token"] = self._internal_token
+        resp = requests.post(
+            url,
+            headers=headers,
+            json={
+                "workerId": self.consumer_name,
+                "hostname": socket.gethostname(),
+                "version": "0.1.0",
+                "supportedModels": self.supported_models,
+                "maxConcurrency": self.max_concurrency,
+                "activeTasks": self.active_tasks,
+            },
+            timeout=timeout_sec,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        self.draining = bool(data.get("draining", False))
+        return data
+
     def poll_once(self, *, block_ms: int = 1000, count: int = 1) -> int:
-        """Consume up to `count` pending commands from Redis Stream, routing poison entries to DLQ + XACK."""
+        """Consume up to `count` pending commands from Redis Stream, pausing cleanly when drained."""
+        if self.draining:
+            return 0
         entries = self._redis.xreadgroup(
             self.consumer_group,
             self.consumer_name,

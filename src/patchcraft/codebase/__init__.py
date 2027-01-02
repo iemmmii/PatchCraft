@@ -9,6 +9,11 @@ from patchcraft.codebase.churn_risk import (
     GitChurnRiskAnalyzer,
     RepoChurnReport,
 )
+from patchcraft.codebase.complexity import (
+    CodeComplexityAnalyzer,
+    ComplexityReport,
+    FunctionComplexity,
+)
 from patchcraft.codebase.dep_graph import (
     AstDependencyGraphAnalyzer,
     DependencyEdge,
@@ -26,6 +31,12 @@ from patchcraft.codebase.failure_parser import (
     FailureDiagnosticsParser,
     FailureDiagnosticsReport,
     FailureFrame,
+)
+from patchcraft.codebase.lsp_diagnostics import (
+    LspDiagnosticsClient,
+    SemanticDiagnostic,
+    SemanticDiagnosticsReport,
+    StaticDiagnosticsEngine,
 )
 from patchcraft.codebase.repo_map import (
     FileOutline,
@@ -47,7 +58,9 @@ __all__ = [
     "AstDependencyGraphAnalyzer",
     "CallGraphHop",
     "CallSite",
+    "CodeComplexityAnalyzer",
     "CodebaseSearchIndex",
+    "ComplexityReport",
     "DependencyEdge",
     "DependencyGraphReport",
     "DiagnosticIssue",
@@ -58,13 +71,18 @@ __all__ = [
     "FileDependencyNode",
     "FileOutline",
     "FileOutlineSummary",
+    "FunctionComplexity",
     "GitChurnRiskAnalyzer",
     "GrepHit",
+    "LspDiagnosticsClient",
     "ReferenceHit",
     "RepoChurnReport",
     "RepoMapConfig",
     "RepoMapGenerator",
     "SelectedTest",
+    "SemanticDiagnostic",
+    "SemanticDiagnosticsReport",
+    "StaticDiagnosticsEngine",
     "SymbolCallGraphReport",
     "SymbolContextReader",
     "SymbolDef",

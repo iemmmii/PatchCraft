@@ -1064,6 +1064,63 @@ class PatchCraftAgent(DefaultAgent):
                     outputs.append({"output": f"[BREAKING CHECK ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
                 continue
 
+            if self.workspace_root is not None and (vcmd == "patchcraft-complexity" or vcmd.startswith("patchcraft-complexity ")):
+                from patchcraft.codebase.complexity import CodeComplexityAnalyzer
+
+                try:
+                    raw_arg = vcmd.removeprefix("patchcraft-complexity").strip()
+                    max_cc, diff_only = 15, True
+                    if raw_arg.startswith("{"):
+                        spec = self._parse_json_cli_arg(raw_arg)
+                        if isinstance(spec, dict):
+                            max_cc = int(spec.get("max_cc", 15))
+                            diff_only = bool(spec.get("diff_only", True))
+                    cc_rep = CodeComplexityAnalyzer(self.workspace_root).analyze_repo(max_cc=max_cc, diff_only=diff_only)
+                    self.emit_event(
+                        EventType.TOOL_CALL,
+                        {"tool_name": "code_complexity", "files": cc_rep.files_scanned, "violations": len(cc_rep.violations)},
+                    )
+                    outputs.append({"output": cc_rep.format_text(), "returncode": 0 if cc_rep.passed else 1, "exception_info": ""})
+                except Exception as exc:
+                    outputs.append({"output": f"[COMPLEXITY ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
+                continue
+
+            if self.workspace_root is not None and (vcmd == "patchcraft-hygiene" or vcmd.startswith("patchcraft-hygiene ")):
+                from patchcraft.guards.patch_hygiene import PatchHygieneChecker
+
+                try:
+                    strict = "--strict" in vcmd
+                    hy_rep = PatchHygieneChecker().check_working_tree(self.workspace_root, strict_warnings=strict)
+                    self.emit_event(
+                        EventType.TOOL_CALL,
+                        {"tool_name": "check_patch_hygiene", "errors": hy_rep.error_count, "warnings": hy_rep.warning_count},
+                    )
+                    outputs.append({"output": hy_rep.format_text(), "returncode": 0 if hy_rep.clean else 1, "exception_info": ""})
+                except Exception as exc:
+                    outputs.append({"output": f"[HYGIENE ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
+                continue
+
+            if self.workspace_root is not None and vcmd.startswith("patchcraft-lint "):
+                from patchcraft.codebase.lsp_diagnostics import StaticDiagnosticsEngine
+
+                try:
+                    rel_target = vcmd.removeprefix("patchcraft-lint ").strip().strip("'\"")
+                    target_file = (self.workspace_root / rel_target).resolve()
+                    lint_rep = StaticDiagnosticsEngine(self.workspace_root).diagnose_file(target_file)
+                    self.emit_event(
+                        EventType.TOOL_CALL,
+                        {
+                            "tool_name": "static_diagnostics",
+                            "file": rel_target,
+                            "errors": lint_rep.error_count,
+                            "warnings": lint_rep.warning_count,
+                        },
+                    )
+                    outputs.append({"output": lint_rep.format_text(), "returncode": 0 if lint_rep.clean else 1, "exception_info": ""})
+                except Exception as exc:
+                    outputs.append({"output": f"[LINT ERROR] {exc}", "returncode": 1, "exception_info": str(exc)})
+                continue
+
             # Stage 1 M4: Intercept StructuredFileEditor virtual commands (patchcraft-view / edit / apply-batch / diff / rollback)
             if self.file_editor is not None and (
                 vcmd == "patchcraft-diff"

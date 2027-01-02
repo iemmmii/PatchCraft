@@ -269,6 +269,41 @@ _BUILTIN_TOOL_SPECS: tuple[NativeToolSpec, ...] = (
         },
     ),
     NativeToolSpec(
+        name="code_complexity",
+        description="Compute Tree-sitter AST McCabe cyclomatic complexity and max nesting depth for repository or modified files.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "max_cc": {"type": "integer", "minimum": 1, "maximum": 100},
+                "diff_only": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="check_patch_hygiene",
+        description="Scan added (+) diff lines for leftover debug prints/breakpoints, merge conflict markers, Python tab indents, and trailing whitespace.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "strict_warnings": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
+        name="static_diagnostics",
+        description="Run syntax + semantic static analysis (Python AST semantic lint, javac -Xlint, Ruff, or LSP JSON-RPC 2.0) on a file.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "minLength": 1},
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    ),
+    NativeToolSpec(
         name="apply_patch",
         description="Atomically apply a standard multi-file unified diff patch inside the workspace with pre-patch Git snapshot and Tree-sitter syntax rollback.",
         parameters={
@@ -524,6 +559,17 @@ class NativeToolSchemaRegistry:
         if tool_name == "check_breaking_changes":
             base_ref = str(arguments.get("base_ref", "HEAD")).strip() or "HEAD"
             return {"tool_name": "bash", "command": f"patchcraft-check-breaking {base_ref}"}
+        if tool_name == "code_complexity":
+            payload = json.dumps(
+                {"max_cc": int(arguments.get("max_cc", 15)), "diff_only": bool(arguments.get("diff_only", True))},
+                ensure_ascii=False,
+            )
+            return {"tool_name": "bash", "command": f"patchcraft-complexity {payload}"}
+        if tool_name == "check_patch_hygiene":
+            flag = "--strict" if arguments.get("strict_warnings") else ""
+            return {"tool_name": "bash", "command": f"patchcraft-hygiene {flag}".strip()}
+        if tool_name == "static_diagnostics":
+            return {"tool_name": "bash", "command": f"patchcraft-lint {arguments['path']}"}
         if tool_name == "apply_patch":
             payload = json.dumps(
                 {

@@ -738,6 +738,65 @@ def eval_dashboard_cmd(
         typer.echo(gen.render_html(eval_dir))
 
 
+@app.command(name="check-complexity")
+def check_complexity_cmd(
+    repo: str = typer.Argument(".", help="Repository root directory"),
+    max_cc: int = typer.Option(15, "--max-cc", help="Maximum allowed McCabe cyclomatic complexity"),
+    diff_only: bool = typer.Option(False, "--diff-only", help="Scan only git-modified files vs HEAD"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON report"),
+) -> None:
+    """Compute Tree-sitter AST McCabe cyclomatic complexity and max nesting depth."""
+    from patchcraft.codebase.complexity import CodeComplexityAnalyzer
+
+    rep = CodeComplexityAnalyzer(repo).analyze_repo(max_cc=max_cc, diff_only=diff_only)
+    if as_json:
+        typer.echo(rep.model_dump_json(indent=2))
+    else:
+        typer.echo(rep.render_markdown())
+    if not rep.passed:
+        raise typer.Exit(code=1)
+
+
+@app.command(name="check-hygiene")
+def check_hygiene_cmd(
+    repo: str = typer.Argument(".", help="Git repository root directory"),
+    strict: bool = typer.Option(False, "--strict", help="Treat warnings (debug prints / trailing whitespace) as failures"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON report"),
+) -> None:
+    """Audit added (+) diff lines for leftover debug statements, merge markers, and formatting hygiene."""
+    from patchcraft.guards.patch_hygiene import PatchHygieneChecker
+
+    rep = PatchHygieneChecker().check_working_tree(repo, strict_warnings=strict)
+    if as_json:
+        typer.echo(rep.model_dump_json(indent=2))
+    else:
+        typer.echo(rep.render_markdown())
+    if not rep.clean:
+        raise typer.Exit(code=1)
+
+
+@app.command(name="lint")
+def lint_cmd(
+    file_path: str = typer.Argument(..., help="Target source file to diagnose"),
+    workspace: str = typer.Option(".", "--workspace", "-w", help="Workspace root directory"),
+    lsp_cmd: str = typer.Option("", "--lsp-cmd", help="Optional stdio LSP server command (e.g. 'pyright-langserver --stdio')"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON report"),
+) -> None:
+    """Run syntax, AST semantic lint, javac -Xlint, Ruff, or real LSP JSON-RPC 2.0 diagnostics on a file."""
+    import shlex
+
+    from patchcraft.codebase.lsp_diagnostics import StaticDiagnosticsEngine
+
+    cmd_list = shlex.split(lsp_cmd) if lsp_cmd.strip() else None
+    rep = StaticDiagnosticsEngine(workspace, lsp_command=cmd_list).diagnose_file(file_path)
+    if as_json:
+        typer.echo(rep.model_dump_json(indent=2))
+    else:
+        typer.echo(rep.format_text())
+    if not rep.clean:
+        raise typer.Exit(code=1)
+
+
 @app.command(name="mcp-server")
 def mcp_server(
     repo: str = typer.Option(".", "--repo", "-r", help="Repository root directory to expose via MCP JSON-RPC 2.0"),

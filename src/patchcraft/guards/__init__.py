@@ -5,6 +5,7 @@ from patchcraft.guards.breaking_changes import (
     PublicSignature,
 )
 from patchcraft.guards.doom_loop import DoomLoopAlert, DoomLoopConfig, DoomLoopDetector, DoomLoopTrigger
+from patchcraft.guards.patch_hygiene import HygieneIssue, PatchHygieneChecker, PatchHygieneReport
 from patchcraft.guards.patch_reviewer import PatchReviewReport, ReviewFinding, SemanticPatchReviewer
 from patchcraft.guards.patch_security import (
     FindingSeverity,
@@ -23,6 +24,9 @@ __all__ = [
     "DoomLoopDetector",
     "DoomLoopTrigger",
     "FindingSeverity",
+    "HygieneIssue",
+    "PatchHygieneChecker",
+    "PatchHygieneReport",
     "PatchReviewReport",
     "PatchSecurityReport",
     "PatchSecurityScanner",
