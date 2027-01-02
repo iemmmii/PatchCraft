@@ -8,7 +8,9 @@ from patchcraft.eval.runner import (
     render_ablation_markdown,
     summarize_profile,
 )
+from patchcraft.eval.bottleneck import BottleneckReport, StepBottleneck, TrajectoryBottleneckAnalyzer
 from patchcraft.eval.comparator import RunComparator, RunComparisonReport, RunSnapshot
+from patchcraft.eval.dashboard import EvalDashboardGenerator
 from patchcraft.eval.leaderboard import (
     BenchmarkEntry,
     EvalGateThresholds,
@@ -41,9 +43,11 @@ __all__ = [
     "AblationEvalRunner",
     "AblationProfile",
     "BenchmarkEntry",
+    "BottleneckReport",
     "CacheBreakEvent",
     "ChangedFileSummary",
     "DEFAULT_ABLATION_PROFILES",
+    "EvalDashboardGenerator",
     "EvalGateThresholds",
     "EvalLeaderboardAggregator",
     "EvalLeaderboardReport",
@@ -64,8 +68,10 @@ __all__ = [
     "RunComparator",
     "RunComparisonReport",
     "RunSnapshot",
+    "StepBottleneck",
     "TaskEvalResult",
     "TrajectoryAnalyzer",
+    "TrajectoryBottleneckAnalyzer",
     "TrajectoryRegressionGate",
     "TrajectoryReplayVerifier",
     "TrajectoryReport",

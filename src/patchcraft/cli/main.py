@@ -706,6 +706,38 @@ def memory_manage_cmd(
         raise typer.Exit(code=2)
 
 
+@app.command(name="profile-run")
+def profile_run_cmd(
+    artifact: str = typer.Argument(..., help="Path to CheckpointState (.json), PatchCraft .jsonl, or CraftRuntime .ndjson"),
+    top_k: int = typer.Option(5, "--top", "-n", help="Number of most expensive turns to highlight"),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON report"),
+) -> None:
+    """Profile per-turn token bottlenecks, KV-Cache efficiency grade (A-F), and optimization hints."""
+    from patchcraft.eval import TrajectoryBottleneckAnalyzer
+
+    rep = TrajectoryBottleneckAnalyzer().analyze_file(artifact, top_k=top_k)
+    if as_json:
+        typer.echo(rep.model_dump_json(indent=2))
+    else:
+        typer.echo(rep.render_markdown())
+
+
+@app.command(name="eval-dashboard")
+def eval_dashboard_cmd(
+    eval_dir: str = typer.Argument("docs/eval_runs", help="Directory containing archived eval runs"),
+    out: str = typer.Option("", "--out", "-o", help="Output HTML file path (prints HTML to stdout if omitted)"),
+) -> None:
+    """Generate a self-contained static HTML benchmark & security audit dashboard."""
+    from patchcraft.eval import EvalDashboardGenerator
+
+    gen = EvalDashboardGenerator()
+    if out:
+        written = gen.write_dashboard(eval_dir, out)
+        typer.echo(f"Wrote PatchCraft eval dashboard to {written}")
+    else:
+        typer.echo(gen.render_html(eval_dir))
+
+
 @app.command(name="mcp-server")
 def mcp_server(
     repo: str = typer.Option(".", "--repo", "-r", help="Repository root directory to expose via MCP JSON-RPC 2.0"),
