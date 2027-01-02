@@ -7,11 +7,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install minimal system dependencies + Docker CLI for attaching to CraftRuntime Warm Pool containers
+# Install minimal system dependencies + optional Docker CLI (`docker.io`) when attaching to Warm Pool containers
+ARG INSTALL_DOCKER_CLI=false
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     ca-certificates \
     curl \
+    && if [ "$INSTALL_DOCKER_CLI" = "true" ]; then apt-get install -y --no-install-recommends docker.io; fi \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml README.md LICENSE.md ./

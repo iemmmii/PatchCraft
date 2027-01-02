@@ -47,12 +47,16 @@ class RedisStreamEventSink:
         return f"{self._stream_prefix}:{task_id}"
 
     def emit(self, event: AgentEvent) -> None:
-        fields = {
+        fields: dict[str, str] = {
             "task_id": event.task_id,
             "seq_id": str(event.seq_id),
             "event_type": event.event_type.value,
             "payload": event.model_dump_json(),
         }
+        if event.execution_epoch is not None:
+            fields["execution_epoch"] = str(event.execution_epoch)
+        if event.worker_id:
+            fields["worker_id"] = event.worker_id
         self._redis.xadd(
             self.stream_key(event.task_id),
             fields,

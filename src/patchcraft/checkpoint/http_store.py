@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import Any
 
 import requests
@@ -30,12 +31,17 @@ class HttpCheckpointStore:
         if effective_internal:
             self._headers["X-Craft-Internal-Token"] = effective_internal
         self._execution_epochs: dict[str, int] = {}
+        self._worker_ids: dict[str, str] = {}
+        self._claimed_last_seq_ids: dict[str, int] = {}
 
     def _headers_for_task(self, task_id: str) -> dict[str, str]:
         headers = dict(self._headers)
         epoch = self._execution_epochs.get(task_id)
         if epoch is not None:
             headers["X-Craft-Execution-Epoch"] = str(epoch)
+        worker_id = self._worker_ids.get(task_id)
+        if worker_id:
+            headers["X-Craft-Worker-Id"] = worker_id
         return headers
 
     def claim_execution_lease(self, task_id: str, worker_id: str) -> int:
@@ -48,12 +54,21 @@ class HttpCheckpointStore:
             timeout=self.timeout_sec,
         )
         resp.raise_for_status()
-        epoch = int(resp.json()["executionEpoch"])
+        data = resp.json()
+        epoch = int(data["executionEpoch"])
         self._execution_epochs[task_id] = epoch
+        self._worker_ids[task_id] = worker_id
+        self._claimed_last_seq_ids[task_id] = int(data.get("lastSeqId") or 0)
         return epoch
 
     def get_execution_epoch(self, task_id: str) -> int | None:
         return self._execution_epochs.get(task_id)
+
+    def get_worker_id(self, task_id: str) -> str | None:
+        return self._worker_ids.get(task_id)
+
+    def get_claimed_last_seq_id(self, task_id: str) -> int:
+        return self._claimed_last_seq_ids.get(task_id, 0)
 
     def save(self, state: CheckpointState) -> str:
         url = f"{self.base_url}/internal/tasks/{state.task_id}/checkpoints"
@@ -76,8 +91,11 @@ class HttpCheckpointStore:
         content_type: str | None = None,
         verified: bool = False,
         base_commit: str | None = None,
+        target_patch_sha256: str | None = None,
+        max_retries: int = 3,
+        retry_backoff_s: float = 0.25,
     ) -> dict[str, Any]:
-        """Upload durable task deliverable (PATCH / VERIFICATION_REPORT / SUMMARY) fenced by execution epoch."""
+        """Upload durable task deliverable fenced by execution epoch, retrying transient 5xx/network errors."""
         url = f"{self.base_url}/internal/tasks/{task_id}/artifacts"
         payload: dict[str, Any] = {
             "artifactType": artifact_type,
@@ -90,14 +108,35 @@ class HttpCheckpointStore:
             payload["contentType"] = content_type
         if base_commit:
             payload["baseCommit"] = base_commit
-        resp = self._session.post(
-            url,
-            json=payload,
-            headers=self._headers_for_task(task_id),
-            timeout=self.timeout_sec,
-        )
-        resp.raise_for_status()
-        return dict(resp.json())
+        if target_patch_sha256:
+            payload["targetPatchSha256"] = target_patch_sha256
+
+        attempts = max(1, int(max_retries))
+        last_exc: Exception | None = None
+        for attempt in range(1, attempts + 1):
+            try:
+                resp = self._session.post(
+                    url,
+                    json=payload,
+                    headers=self._headers_for_task(task_id),
+                    timeout=self.timeout_sec,
+                )
+                if 400 <= resp.status_code < 500:
+                    resp.raise_for_status()
+                if resp.status_code >= 500:
+                    resp.raise_for_status()
+                return dict(resp.json())
+            except requests.HTTPError as http_exc:
+                status = getattr(http_exc.response, "status_code", 0) or 0
+                if 400 <= status < 500:
+                    raise
+                last_exc = http_exc
+            except Exception as exc:
+                last_exc = exc
+            if attempt < attempts:
+                time.sleep(retry_backoff_s * attempt)
+        assert last_exc is not None
+        raise last_exc
 
     def load(self, task_id: str, checkpoint_id: str) -> CheckpointState:
         url = f"{self.base_url}/internal/tasks/{task_id}/checkpoints/{checkpoint_id}"

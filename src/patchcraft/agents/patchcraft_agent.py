@@ -127,6 +127,10 @@ class PatchCraftAgent(DefaultAgent):
         tool_registry: ToolSearchRegistry | None = None,
         memory_store: EpisodicMemoryStore | None = None,
         cancellation_checker: Callable[[], bool] | None = None,
+        pre_finalize_hook: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        execution_epoch: int | None = None,
+        worker_id: str | None = None,
+        initial_seq_id: int = 0,
         config_class: type = PatchCraftAgentConfig,
         **kwargs: Any,
     ) -> None:
@@ -157,6 +161,10 @@ class PatchCraftAgent(DefaultAgent):
         self.tool_registry: ToolSearchRegistry | None = tool_registry
         self.memory_store: EpisodicMemoryStore | None = memory_store
         self.cancellation_checker: Callable[[], bool] | None = cancellation_checker
+        self.pre_finalize_hook: Callable[[dict[str, Any]], dict[str, Any]] | None = pre_finalize_hook
+        self.execution_epoch: int | None = execution_epoch
+        self.worker_id: str | None = worker_id
+        self._initial_seq_id: int = max(0, int(initial_seq_id))
         self._current_task_text: str = ""
         self._executed_commands: list[str] = []
         self._consecutive_bash_commands: list[str] = []
@@ -215,7 +223,7 @@ class PatchCraftAgent(DefaultAgent):
         else:
             self._sandbox_writer = None
 
-        self._seq_id: int = 0
+        self._seq_id: int = self._initial_seq_id
         self.latest_checkpoint_id: str | None = None
         self.todo_items: list[TodoItem] = []
         self.externalized_outputs: dict[str, ExternalizedOutputRef] = {}
@@ -231,6 +239,8 @@ class PatchCraftAgent(DefaultAgent):
             step_count=self.n_calls,
             event_type=event_type,
             trace_id=self.config.trace_id,
+            execution_epoch=self.execution_epoch,
+            worker_id=self.worker_id,
             payload=payload or {},
         )
         self.event_sink.emit(event)
@@ -1323,69 +1333,10 @@ class PatchCraftAgent(DefaultAgent):
                     self._consecutive_bash_commands = self._consecutive_bash_commands[-12:]
                 raw_result = self.env.execute(action)
             except Submitted:
-                if self.config.submission_guard.enabled:
-                    if self.submission_guard is None or self._submission_guard_config_error:
-                        err_msg = (
-                            self._submission_guard_config_error
-                            or "SubmissionGuard is enabled but guard instance is unavailable."
-                        )
-                        self.emit_event(
-                            EventType.TOOL_RESULT,
-                            {
-                                "tool_name": tool_name,
-                                "returncode": 1,
-                                "submission_blocked": True,
-                                "exhausted": True,
-                                "issues": [err_msg],
-                            },
-                        )
-                        raise SubmissionGuardFailed([err_msg], reason="submission_guard_workspace_missing")
-                    try:
-                        verdict = self.submission_guard.validate()
-                    except Exception as guard_exc:
-                        err_msg = f"SubmissionGuard validator raised {type(guard_exc).__name__}: {guard_exc}"
-                        self.emit_event(
-                            EventType.TOOL_RESULT,
-                            {
-                                "tool_name": tool_name,
-                                "returncode": 1,
-                                "submission_blocked": True,
-                                "exhausted": True,
-                                "issues": [err_msg],
-                            },
-                        )
-                        raise SubmissionGuardFailed([err_msg], reason="submission_guard_error") from guard_exc
-                    if not verdict.allowed:
-                        if self._submission_rejections < self.config.max_submission_retries:
-                            self._submission_rejections += 1
-                            self.emit_event(
-                                EventType.TOOL_RESULT,
-                                {
-                                    "tool_name": tool_name,
-                                    "returncode": 1,
-                                    "submission_blocked": True,
-                                    "issues": verdict.issues,
-                                },
-                            )
-                            outputs.append(
-                                {
-                                    "output": verdict.to_feedback_message(),
-                                    "returncode": 1,
-                                    "exception_info": "SubmissionGuardBlocked",
-                                }
-                            )
-                            continue
-                        self.emit_event(
-                            EventType.TOOL_RESULT,
-                            {
-                                "tool_name": tool_name,
-                                "returncode": 1,
-                                "submission_blocked": True,
-                                "exhausted": True,
-                                "issues": verdict.issues,
-                            },
-                        )
-                        raise SubmissionGuardFailed(verdict.issues, reason="submission_guard_exhausted")
+                blocked_obs = self._enforce_submission_guard(tool_name)
+                if blocked_obs is not None:
+                    outputs.append(blocked_obs)
+                    continue
                 self.emit_event(
                     EventType.TOOL_RESULT,
                     {"tool_name": tool_name, "returncode": 0, "submitted": True},
@@ -1412,6 +1363,167 @@ class PatchCraftAgent(DefaultAgent):
                 outputs[-1] = tail
 
         return self.add_messages(*self.model.format_observation_messages(message, outputs, self.get_template_vars()))
+
+    def _enforce_submission_guard(self, tool_name: str, *, allow_retry: bool = True) -> dict[str, Any] | None:
+        """Validate SubmissionGuard identically across fresh execution and HITL approval resume.
+
+        Returns an observation dict when the submission is rejected within retry allowance,
+        returns None when allowed, or raises SubmissionGuardFailed on hard failure / retry exhaustion.
+        """
+        if not self.config.submission_guard.enabled:
+            return None
+        if self.submission_guard is None or self._submission_guard_config_error:
+            err_msg = (
+                self._submission_guard_config_error
+                or "SubmissionGuard is enabled but guard instance is unavailable."
+            )
+            self.emit_event(
+                EventType.TOOL_RESULT,
+                {
+                    "tool_name": tool_name,
+                    "returncode": 1,
+                    "submission_blocked": True,
+                    "exhausted": True,
+                    "issues": [err_msg],
+                },
+            )
+            raise SubmissionGuardFailed([err_msg], reason="submission_guard_workspace_missing")
+        try:
+            verdict = self.submission_guard.validate()
+        except Exception as guard_exc:
+            err_msg = f"SubmissionGuard validator raised {type(guard_exc).__name__}: {guard_exc}"
+            self.emit_event(
+                EventType.TOOL_RESULT,
+                {
+                    "tool_name": tool_name,
+                    "returncode": 1,
+                    "submission_blocked": True,
+                    "exhausted": True,
+                    "issues": [err_msg],
+                },
+            )
+            raise SubmissionGuardFailed([err_msg], reason="submission_guard_error") from guard_exc
+        if not verdict.allowed:
+            if allow_retry and self._submission_rejections < self.config.max_submission_retries:
+                self._submission_rejections += 1
+                self.emit_event(
+                    EventType.TOOL_RESULT,
+                    {
+                        "tool_name": tool_name,
+                        "returncode": 1,
+                        "submission_blocked": True,
+                        "issues": verdict.issues,
+                    },
+                )
+                return {
+                    "output": verdict.to_feedback_message(),
+                    "returncode": 1,
+                    "exception_info": "SubmissionGuardBlocked",
+                }
+            self.emit_event(
+                EventType.TOOL_RESULT,
+                {
+                    "tool_name": tool_name,
+                    "returncode": 1,
+                    "submission_blocked": True,
+                    "exhausted": True,
+                    "issues": verdict.issues,
+                },
+            )
+            raise SubmissionGuardFailed(verdict.issues, reason="submission_guard_exhausted")
+        return None
+
+    def _finalize_submission(self, exit_extra: dict[str, Any]) -> dict[str, Any]:
+        """Unified finalization shared by normal execution and HITL approval resume.
+
+        Enforces P0 #2.1 & #2.4 invariants:
+          1. Run `pre_finalize_hook` (patch export, durable artifact upload, optional independent verification)
+             STRICTLY BEFORE saving COMPLETED checkpoint or emitting TASK_FINISHED (which recycles sandbox).
+          2. If deliverable export/upload/verification fails, emit TASK_FAILED (never TASK_FINISHED) and skip memory.
+          3. Only record EpisodicMemoryStore when verification did not fail (`verified is not False`).
+        """
+        result = dict(exit_extra)
+        deliverable_meta: dict[str, Any] = {}
+        if self.pre_finalize_hook is not None:
+            try:
+                hook_res = dict(self.pre_finalize_hook(dict(result)) or {})
+            except Exception as hook_exc:
+                hook_res = {
+                    "ok": False,
+                    "exit_status": "DeliverableFailed",
+                    "reason": "deliverable_hook_exception",
+                    "error": f"{type(hook_exc).__name__}: {hook_exc}",
+                    "verified": False,
+                }
+            if not hook_res.get("ok", False):
+                fail_status = str(hook_res.get("exit_status") or "DeliverableFailed")
+                fail_reason = str(hook_res.get("reason") or hook_res.get("error") or "deliverable_failed")
+                fail_extra: dict[str, Any] = {
+                    "exit_status": fail_status,
+                    "submission": "",
+                    "reason": fail_reason,
+                    "error": str(hook_res.get("error") or fail_reason),
+                    "verified": False,
+                }
+                if hook_res.get("artifact_sha256"):
+                    fail_extra["artifact_sha256"] = hook_res["artifact_sha256"]
+                self.save_checkpoint(status=TaskStatus.FAILED)
+                self.emit_event(
+                    EventType.TASK_FAILED,
+                    {
+                        "exit_status": fail_status,
+                        "reason": fail_reason,
+                        "error": fail_extra["error"],
+                        "verified": False,
+                        "metrics": self.metrics.model_dump(mode="json"),
+                    },
+                )
+                self.save(self.config.output_path)
+                return fail_extra
+            for key in ("artifact_sha256", "base_commit", "verified", "patch_empty"):
+                if key in hook_res:
+                    deliverable_meta[key] = hook_res[key]
+                    result[key] = hook_res[key]
+
+        self.save_checkpoint(status=TaskStatus.COMPLETED)
+        should_record_memory = (
+            self.config.enable_episodic_memory
+            and self.memory_store is not None
+            and deliverable_meta.get("verified", True) is not False
+        )
+        if should_record_memory:
+            verify_keywords = (
+                "pytest", "mvn", "gradle", "javac", "unittest", "go test",
+                "npm test", "pnpm test", "cargo test", "vitest", "jest",
+                "make test", "verify_", "verify-", "check_",
+            )
+            seen_cmds: set[str] = set()
+            verify_cmds: list[str] = []
+            for cmd in self._executed_commands:
+                clean_cmd = cmd.strip().splitlines()[0][:160]
+                if clean_cmd not in seen_cmds and any(k in clean_cmd.lower() for k in verify_keywords):
+                    seen_cmds.add(clean_cmd)
+                    verify_cmds.append(clean_cmd)
+            assert self.memory_store is not None
+            self.memory_store.append(
+                RepairLesson(
+                    repo_name=self.config.memory_repo_name,
+                    task_summary=self._current_task_text[:200] or self.task_id,
+                    error_signatures=list(self.recent_error_signatures[-5:]),
+                    fix_summary=str(result.get("submission", ""))[:240],
+                    verify_commands=verify_cmds[-3:],
+                    success=True,
+                )
+            )
+        finished_payload: dict[str, Any] = {
+            "exit_status": result.get("exit_status", "Submitted"),
+            "submission_chars": len(str(result.get("submission", ""))),
+            "metrics": self.metrics.model_dump(mode="json"),
+        }
+        finished_payload.update(deliverable_meta)
+        self.emit_event(EventType.TASK_FINISHED, finished_payload)
+        self.save(self.config.output_path)
+        return result
 
     def _run_loop(self) -> dict:
         try:
@@ -1499,47 +1611,15 @@ class PatchCraftAgent(DefaultAgent):
                     exit_extra = self.messages[-1].get("extra", {})
                     exit_status = exit_extra.get("exit_status", "")
                     if exit_status == "Submitted":
-                        self.save_checkpoint(status=TaskStatus.COMPLETED)
-                        if self.config.enable_episodic_memory and self.memory_store is not None:
-                            verify_keywords = (
-                                "pytest", "mvn", "gradle", "javac", "unittest", "go test",
-                                "npm test", "pnpm test", "cargo test", "vitest", "jest",
-                                "make test", "verify_", "verify-", "check_",
-                            )
-                            seen_cmds: set[str] = set()
-                            verify_cmds: list[str] = []
-                            for cmd in self._executed_commands:
-                                clean_cmd = cmd.strip().splitlines()[0][:160]
-                                if clean_cmd not in seen_cmds and any(k in clean_cmd.lower() for k in verify_keywords):
-                                    seen_cmds.add(clean_cmd)
-                                    verify_cmds.append(clean_cmd)
-                            self.memory_store.append(
-                                RepairLesson(
-                                    repo_name=self.config.memory_repo_name,
-                                    task_summary=self._current_task_text[:200] or self.task_id,
-                                    error_signatures=list(self.recent_error_signatures[-5:]),
-                                    fix_summary=str(exit_extra.get("submission", ""))[:240],
-                                    verify_commands=verify_cmds[-3:],
-                                    success=True,
-                                )
-                            )
-                        self.emit_event(
-                            EventType.TASK_FINISHED,
-                            {
-                                "exit_status": exit_status,
-                                "submission_chars": len(str(exit_extra.get("submission", ""))),
-                                "metrics": self.metrics.model_dump(mode="json"),
-                            },
-                        )
-                    else:
-                        self.save_checkpoint(status=TaskStatus.FAILED)
-                        self.emit_event(
-                            EventType.TASK_FAILED,
-                            {
-                                "exit_status": exit_status,
-                                "metrics": self.metrics.model_dump(mode="json"),
-                            },
-                        )
+                        return self._finalize_submission(exit_extra)
+                    self.save_checkpoint(status=TaskStatus.FAILED)
+                    self.emit_event(
+                        EventType.TASK_FAILED,
+                        {
+                            "exit_status": exit_status,
+                            "metrics": self.metrics.model_dump(mode="json"),
+                        },
+                    )
                     return dict(exit_extra)
         finally:
             self.event_sink.flush()
@@ -1668,24 +1748,46 @@ class PatchCraftAgent(DefaultAgent):
                 try:
                     raw_output = self.env.execute(exec_action)
                 except Submitted as e:
+                    try:
+                        blocked_obs = self._enforce_submission_guard(pending.tool_name, allow_retry=True)
+                    except SubmissionGuardFailed as guard_fail:
+                        fail_extra = {
+                            "exit_status": "SubmissionGuardFailed",
+                            "submission": "",
+                            "reason": guard_fail.reason,
+                            "issues": guard_fail.issues,
+                        }
+                        self.add_messages({"role": "exit", "content": "; ".join(guard_fail.issues), "extra": fail_extra})
+                        self.save_checkpoint(status=TaskStatus.FAILED)
+                        self.emit_event(
+                            EventType.TASK_FAILED,
+                            {
+                                "exit_status": "SubmissionGuardFailed",
+                                "reason": guard_fail.reason,
+                                "issues": guard_fail.issues,
+                                "metrics": self.metrics.model_dump(mode="json"),
+                            },
+                        )
+                        self.save(self.config.output_path)
+                        self.event_sink.flush()
+                        return fail_extra
+                    if blocked_obs is not None:
+                        self.add_messages(
+                            *self.model.format_observation_messages(last_assistant_msg, [blocked_obs], self.get_template_vars())
+                        )
+                        self.save_checkpoint(status=TaskStatus.RUNNING)
+                        return self._run_loop()
+
                     self.emit_event(
                         EventType.TOOL_RESULT,
                         {"tool_name": pending.tool_name, "returncode": 0, "submitted": True},
                     )
                     self.add_messages(*e.messages)
-                    self.save_checkpoint(status=TaskStatus.COMPLETED)
                     exit_extra = dict(e.messages[-1].get("extra", {}))
-                    self.emit_event(
-                        EventType.TASK_FINISHED,
-                        {
-                            "exit_status": exit_extra.get("exit_status", "Submitted"),
-                            "submission_chars": len(str(exit_extra.get("submission", ""))),
-                            "metrics": self.metrics.model_dump(mode="json"),
-                        },
-                    )
-                    self.save(self.config.output_path)
-                    self.event_sink.flush()
-                    return exit_extra
+                    try:
+                        return self._finalize_submission(exit_extra)
+                    finally:
+                        self.event_sink.flush()
 
                 output = self._post_process_tool_output(command, raw_output)
                 self.emit_event(

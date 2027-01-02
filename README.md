@@ -37,7 +37,7 @@ PatchCraft/
 │       ├── config/                 # DeepSeek YAML configuration
 │       ├── context/                # OutputExternalizer, HierarchicalContextManager & KV-Cache-safe ContextBudgetMonitor
 │       ├── contracts/              # Pydantic v2 models validated against contracts/*.schema.json
-│       ├── environments/           # AttachableDockerEnvironment (with `export_patch()`), LocalWorkspaceEnvironment (process-tree timeout termination) & GitWorktreeManager
+│       ├── environments/           # AttachableDockerEnvironment & patch_export.py (isolated temp-index diff against fixed base_commit capturing untracked/delete/rename/binary/in-task commits), LocalWorkspaceEnvironment (process-tree timeout termination) & GitWorktreeManager
 │       ├── eval/                   # AblationEvalRunner, SweBenchLiteRunner, live_oss_swebench, HoldoutPatchVerifier, TrajectoryReplayVerifier ($0 replay), RunComparator (`diff-runs`), TrajectoryRegressionGate (`check-regression`), TrajectoryBottleneckAnalyzer (`profile-run`), EvalDashboardGenerator (`eval-dashboard`), EvalSuiteAuditor (`audit-evals`), TrajectoryAnalyzer (JSONL/NDJSON), PrReportGenerator & live DeepSeek benches
 │       ├── guards/                 # DoomLoopDetector (exact + near-duplicate circuit breaker), hard-failing SubmissionGuard, SemanticPatchReviewer, ApiBreakingChangeDetector (`check-breaking`), PatchHygieneChecker (`check-hygiene`) & diff-only PatchSecurityScanner
 │       ├── mcp/                    # Real JSON-RPC 2.0 Stdio/HTTP MCP Client, PatchCraftMcpServer & ToolSearchRegistry
@@ -46,9 +46,9 @@ PatchCraft/
 │       ├── sinks/                  # EventSink, JsonlEventSink & RedisStreamEventSink
 │       ├── subagent/               # Read-only ExplorationSubagentRunner
 │       ├── tools/                  # StructuredFileEditor (unique match + create_file + atomic apply_unified_diff + apply_batch + rollback), AstSymbolRenamer, PatchConflictAnalyzer (`check-conflicts`), NativeToolSchemaRegistry & pure-Git WorkspaceSnapshotManager
-│       └── worker/                 # Stateless dual-tier PatchCraftRedisWorker (primary + fast model routing, per-task PEL lease-renewer thread, V15 `execution_epoch` fencing claim + automatic `changes.patch` artifact upload, V13/V14 background heartbeat daemon + capability advertising + remote drain sync, heartbeat/cancel & DLQ/XAUTOCLAIM)
-├── Dockerfile                      # Production Python 3.12-slim distributed worker image
-└── tests/patchcraft/               # 126 deterministic unit & integration tests (dual-shell verified under real GNU Bash + Windows fallback shell)
+│       └── worker/                 # Stateless dual-tier PatchCraftRedisWorker (fail-closed lease claim with 0 LLM calls on failure, ownership-verified XPENDING PEL lease-renewer & XACK guard, pre-TASK_FINISHED artifact export/upload/verification hook, execution_epoch/worker_id Redis event stamping & lastSeqId takeover continuity, drain-aware reclaim_stale_pending & formal CLI heartbeat daemon)
+├── Dockerfile                      # Production Python 3.12-slim distributed worker image (optional INSTALL_DOCKER_CLI arg)
+└── tests/patchcraft/               # 134 deterministic unit, fault-acceptance (F01-F12) & integration tests (dual-shell verified under real GNU Bash + Windows fallback shell)
 ```
 
 ---

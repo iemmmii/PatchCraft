@@ -36,4 +36,6 @@ class AgentEvent(BaseModel):
     event_type: EventType
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     trace_id: str | None = None
+    execution_epoch: int | None = Field(default=None, ge=0)
+    worker_id: str | None = None
     payload: dict[str, Any] = Field(default_factory=dict)

@@ -37,32 +37,50 @@ def worker(
     control_plane_url: str = typer.Option(
         "http://localhost:8080",
         envvar="PATCHCRAFT_CONTROL_PLANE_URL",
-        help="CraftRuntime base URL for checkpoints",
+        help="CraftRuntime base URL for checkpoints, execution leases, and fleet heartbeat",
     ),
     consumer_name: str = typer.Option(
         "worker-1",
         envvar="PATCHCRAFT_CONSUMER_NAME",
-        help="Unique Redis consumer name",
+        help="Unique Redis consumer name / workerId",
     ),
     internal_token: str | None = typer.Option(
         None,
         envvar="PATCHCRAFT_INTERNAL_TOKEN",
         help="Optional X-Craft-Internal-Token shared secret for CraftRuntime /internal/** endpoints",
     ),
+    max_concurrency: int = typer.Option(
+        4,
+        envvar="PATCHCRAFT_MAX_CONCURRENCY",
+        help="Maximum concurrent tasks advertised in V13/V14 worker registry",
+    ),
+    capabilities: str = typer.Option(
+        "treesitter,lsp-diagnostics,git-worktree,python-3.13",
+        envvar="PATCHCRAFT_WORKER_CAPABILITIES",
+        help="Comma-separated worker capabilities advertised to CraftRuntime scheduler",
+    ),
+    heartbeat_interval: float = typer.Option(
+        15.0,
+        envvar="PATCHCRAFT_HEARTBEAT_INTERVAL_SEC",
+        help="Background fleet heartbeat interval in seconds",
+    ),
 ) -> None:
-    """Start a stateless PatchCraft Redis Stream worker connected to CraftRuntime."""
+    """Start a stateless PatchCraft Redis Stream worker connected to CraftRuntime with managed fleet heartbeat."""
     import time
 
     import redis
 
     from patchcraft.worker import PatchCraftRedisWorker
 
+    cap_list = [c.strip() for c in capabilities.split(",") if c.strip()]
     client = redis.Redis.from_url(redis_url, decode_responses=True)
     w = PatchCraftRedisWorker(
         redis_client=client,
         control_plane_url=control_plane_url,
         internal_token=internal_token,
         consumer_name=consumer_name,
+        max_concurrency=max_concurrency,
+        capabilities=cap_list,
     )
     while True:
         try:
@@ -72,12 +90,18 @@ def worker(
             typer.echo(f"Waiting for Redis at {redis_url}: {exc}", err=True)
             time.sleep(2)
 
-    typer.echo(f"PatchCraft worker '{consumer_name}' listening on {redis_url} (control plane: {control_plane_url})")
+    if control_plane_url:
+        w.start_fleet_heartbeat_loop(interval_s=heartbeat_interval)
+
+    typer.echo(
+        f"PatchCraft worker '{consumer_name}' listening on {redis_url} "
+        f"(control plane: {control_plane_url}, capabilities={cap_list})"
+    )
     tick = 0
     try:
         while True:
             try:
-                if tick % 30 == 0:
+                if tick % 30 == 0 and not w.draining:
                     w.reclaim_stale_pending(min_idle_ms=60_000, count=5)
                 w.poll_once(block_ms=2000, count=1)
                 tick += 1
@@ -86,6 +110,8 @@ def worker(
                 time.sleep(1)
     except KeyboardInterrupt:
         typer.echo("PatchCraft worker shutting down cleanly.")
+    finally:
+        w.stop_fleet_heartbeat_loop()
 
 
 @app.command(name="grep")

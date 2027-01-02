@@ -58,6 +58,15 @@
       "type": ["string", "null"],
       "description": "Optional OpenTelemetry trace ID propagated from CraftRuntime."
     },
+    "execution_epoch": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "description": "Monotonic worker fencing epoch acquired via /internal/tasks/{id}/claim to reject stale resurrected workers."
+    },
+    "worker_id": {
+      "type": ["string", "null"],
+      "description": "Worker consumer identity emitting this event for distributed execution ownership fencing."
+    },
     "payload": {
       "type": "object",
       "additionalProperties": true
