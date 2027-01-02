@@ -1,0 +1,30 @@
+{
+  "timestamp": "2027-01-02T07:53:31.321160+00:00",
+  "scenario": "Golden Java 17 Order Duplicate-Cancel & Rollback Atomicity (PROJECT_REVIEW \u00a76)",
+  "task_id": "task_75ee647bd574",
+  "base_commit": "91b18be6bc8c80c2a32c3645ad72a079db20547c",
+  "execution_epoch": 2,
+  "worker_id": "golden-worker-1",
+  "status": "COMPLETED",
+  "repair_verdict": "VERIFIED",
+  "review_status": "ACCEPTED",
+  "patch_sha256": "a1f8385413241e0b29ed64119bf198d5e3459cc6aa722b500653da77a213f44f",
+  "changed_files": [
+    "src/com/commerce/service/InventoryService.java",
+    "src/com/commerce/service/OrderCancelService.java"
+  ],
+  "lines_added": 24,
+  "lines_deleted": 23,
+  "steps": 11,
+  "prompt_tokens": 28332,
+  "cached_tokens": 23296,
+  "kv_cache_hit_pct": 82.2,
+  "cost_usd": 0.002345,
+  "feedback_replan_events": [],
+  "pre_test_exit_code": 1,
+  "post_test_exit_code": 0,
+  "regression_exit_code": 0,
+  "independent_clean_replay_pass": true,
+  "sandbox_active_leases_after": 0,
+  "wall_time_sec": 37.77
+}

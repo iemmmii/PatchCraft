@@ -1,0 +1,15 @@
+{
+  "verified": true,
+  "already_resolved": false,
+  "repair_verdict": "VERIFIED",
+  "base_commit": "91b18be6bc8c80c2a32c3645ad72a079db20547c",
+  "patch_sha256": "a1f8385413241e0b29ed64119bf198d5e3459cc6aa722b500653da77a213f44f",
+  "verify_command": "javac -d out_verify src/com/commerce/model/*.java src/com/commerce/repo/*.java src/com/commerce/service/*.java tests/OrderCancelSequentialTest.java && java -cp out_verify OrderCancelSequentialTest",
+  "regression_command": "javac -d out_verify src/com/commerce/model/*.java src/com/commerce/repo/*.java src/com/commerce/service/*.java tests/OrderCancelConcurrencyTest.java && java -cp out_verify OrderCancelConcurrencyTest",
+  "pre_test_exit_code": 1,
+  "post_test_exit_code": 0,
+  "regression_exit_code": 0,
+  "verifier_version": "1.0",
+  "environment": "python-3.13/Windows",
+  "error": ""
+}

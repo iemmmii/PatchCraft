@@ -38,7 +38,7 @@ PatchCraft/
 │       ├── context/                # OutputExternalizer, HierarchicalContextManager & KV-Cache-safe ContextBudgetMonitor
 │       ├── contracts/              # Pydantic v2 models validated against contracts/*.schema.json
 │       ├── environments/           # AttachableDockerEnvironment & patch_export.py (isolated temp-index diff against fixed base_commit capturing untracked/delete/rename/binary/in-task commits), LocalWorkspaceEnvironment (process-tree timeout termination) & GitWorktreeManager
-│       ├── eval/                   # AblationEvalRunner, SweBenchLiteRunner, live_oss_swebench, HoldoutPatchVerifier, TrajectoryReplayVerifier ($0 replay), RunComparator (`diff-runs`), TrajectoryRegressionGate (`check-regression`), TrajectoryBottleneckAnalyzer (`profile-run`), EvalDashboardGenerator (`eval-dashboard`), EvalSuiteAuditor (`audit-evals`), TrajectoryAnalyzer (JSONL/NDJSON), PrReportGenerator & live DeepSeek benches
+│       ├── eval/                   # AblationEvalRunner, SweBenchLiteRunner, live_oss_swebench, golden_order_cancel_e2e (end-to-end Java 17 Order/Inventory CraftRuntime V17 acceptance showcase), HoldoutPatchVerifier, TrajectoryReplayVerifier ($0 replay), RunComparator (`diff-runs`), TrajectoryRegressionGate (`check-regression`), TrajectoryBottleneckAnalyzer (`profile-run`), EvalDashboardGenerator (`eval-dashboard`), EvalSuiteAuditor (`audit-evals`), TrajectoryAnalyzer (JSONL/NDJSON), PrReportGenerator & live DeepSeek benches
 │       ├── guards/                 # DoomLoopDetector (exact + near-duplicate circuit breaker & duration-normalized signatures), FeedbackReplanAdvisor (post-edit compile/same/regression test feedback), hard-failing SubmissionGuard, SemanticPatchReviewer, ApiBreakingChangeDetector, PatchHygieneChecker & diff-only PatchSecurityScanner
 │       ├── mcp/                    # Real JSON-RPC 2.0 Stdio/HTTP MCP Client, PatchCraftMcpServer & ToolSearchRegistry
 │       ├── memory/                 # BM25 cross-task EpisodicMemoryStore (dedup, prune, export/import bundle CLI) & trajectory lesson distillation
@@ -140,6 +140,14 @@ To complement the 16 deterministic regression suites with genuinely hard, baseli
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
 | `v0_baseline` (`mini-swe-agent`) | `0/3` | `0.0%` | `17.7` | `91.6%` | `$0.0064` | Got trapped in a 20-step incremental `python -c` probe loop on PR `#3805` (`0` diff lines) and hit `step_limit` on PR `#3578` |
 | `v3_full` (`PatchCraftAgent`) | **`1/3`** | **`33.3%`** | `20.0` | **`92.7%`** | `$0.0085` | **Near-Duplicate DoomLoop Circuit Breaker** broke the incremental probe loop on PR `#3805` at step 4 -> switched to `patchcraft-edit`, passed real upstream `tests/test_utils/test_sentinel.py` in 16 steps (`9`-line diff, `CLEAN` security); honest failure breakdown archived for `#3578` & `#3884` |
+
+### Golden End-to-End Acceptance Showcase (`docs/swebench_oss_runs/golden_order_cancel_e2e/`)
+
+`python -m patchcraft.eval.golden_order_cancel_e2e` runs the full production-shaped loop against a live **CraftRuntime V17** JAR, real **JDK 17**, and live **DeepSeek** via the CraftRuntime `/v1` LLM proxy on a 3-layer Java 17 Order Duplicate-Cancel & Rollback Atomicity repository:
+
+- **Task & Lifecycle**: `task_75ee647bd574` (`Idempotency-Key` dedup verified, `epoch=2`, `base_commit=91b18be6...`) -> `COMPLETED` + `repairVerdict=VERIFIED` + `reviewStatus=ACCEPTED` + `pool_active=0` + `uncoveredRisks=0`
+- **Efficiency & Diff**: `11` steps, `82.2%` KV-Cache hit, `$0.002345`, `37.77s` total wall; surgical `+24/-23` diff (`InventoryService.java` `ConcurrentHashMap` + atomic `stock.compute`, `OrderCancelService.java` `synchronized (order)` + restock-before-mutate rollback safety)
+- **End-to-End Evidence**: clean base-commit pre-test reproduced (`exit=1`) -> clean post-patch sequential + rollback pass (`exit=0`) -> 16-thread × 12-round concurrency pass (`exit=0`) -> stale patch SHA review blocked (`HTTP 409 PATCH_VERSION_MISMATCH`) -> human `ACCEPTED` -> post-sandbox-recycle `changes.patch` download + clean local clone replay **PASS** (`SHA-256=a1f83854...`)
 
 ---
 

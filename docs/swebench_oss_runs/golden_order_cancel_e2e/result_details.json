@@ -1,0 +1,56 @@
+{
+  "taskId": "task_75ee647bd574",
+  "tenantId": "golden-commerce",
+  "status": "COMPLETED",
+  "problemStatement": "In this Java 17 order/inventory project (`src/com/commerce/...`), duplicate/concurrent order cancellation causes two critical production bugs:\n1. **Concurrent double-restock race**: When multiple threads call `OrderCancelService.cancelOrder(orderId)` concurrently, non-atomic check-then-act allows more than one thread to restock inventory, and `InventoryService.restock()` is not thread-safe.\n2. **Missing rollback consistency**: If `inventoryService.restock(...)` throws (e.g. unknown SKU), the order status was already mutated to `CANCELLED` instead of remaining in its prior state (`PAID`).\nFix the root cause cleanly under `src/com/commerce/` WITHOUT modifying any files under `tests/`. Verify by compiling and running BOTH `tests/OrderCancelSequentialTest.java` and `tests/OrderCancelConcurrencyTest.java`, then submit with standalone:\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+  "baseCommit": "91b18be6bc8c80c2a32c3645ad72a079db20547c",
+  "verificationMode": "STRICT_TESTS",
+  "repairVerdict": "VERIFIED",
+  "verdictReason": "Stored patch (a1f838541324) passed bound verification report",
+  "costUsd": 0.007162,
+  "tokenUsed": 52886,
+  "patch": {
+    "available": true,
+    "sha256Checksum": "a1f8385413241e0b29ed64119bf198d5e3459cc6aa722b500653da77a213f44f",
+    "filename": "changes.patch",
+    "sizeBytes": 3704,
+    "verified": true,
+    "baseCommit": "91b18be6bc8c80c2a32c3645ad72a079db20547c",
+    "changedFiles": [
+      "src/com/commerce/service/InventoryService.java",
+      "src/com/commerce/service/OrderCancelService.java"
+    ],
+    "linesAdded": 24,
+    "linesDeleted": 23,
+    "diffPreview": "diff --git a/src/com/commerce/service/InventoryService.java b/src/com/commerce/service/InventoryService.java\nindex c8ab36b..3b114dc 100644\n--- a/src/com/commerce/service/InventoryService.java\n+++ b/src/com/commerce/service/InventoryService.java\n@@ -1,10 +1,10 @@\n package com.commerce.service;\n \n-import java.util.HashMap;\n import java.util.Map;\n+import java.util.concurrent.ConcurrentHashMap;\n \n public class InventoryService {\n-    private final Map<String, Integer> stock = new HashMap<>();\n+    private final Map<String, Integer> stock = new ConcurrentHashMap<>();\n \n     public void setStock(String sku, int qty) {\n         stock.put(sku, qty);\n@@ -22,12 +22,12 @@ public class InventoryService {\n         if (delta <= 0) {\n             throw new IllegalArgumentException(\"delta must be positive\");\n         }\n-        Integer cur = stock.get(sku);\n-        if (cur == null) {\n-            throw new IllegalArgumentException(\"Unknown SKU: \" + sku);\n-        }\n-        // Artificial micro-delay exposes non-atomic read-modify-write under concurrent restocks\n-        Thread.yield();\n-        stock.put(sku, cur + delta);\n+        // Atomic read-modify-write: validate existence and update under the map's per-key lock.\n+        stock.compute(sku, (k, cur) -> {\n+            if (cur == null) {\n+                throw new IllegalArgumentException(\"Unknown SKU: \" + sku);\n+            }\n+            return cur + delta;\n+        });\n     }\n }\ndiff --git a/src/com/commerce/service/OrderCancelService.java b/src/com/commerce/service/OrderCancelService.java\nindex 4ee4b2c..25fcdd7 100644\n--- a/src/com/commerce/service/OrderCancelService.java\n+++ b/src/com/commerce/service/OrderCancelService.java\n@@ -5,11 +5,11 @@ import com.commerce.repo.OrderRepository;\n \n /**\n  * Coordinates order cancellation and inventory restocking.\n- * BUGS:\n- * 1. Non-atomic check-then-act allows concurrent cancelOrder() calls to both pass the status check\n- *    and restock inventory multiple times!\n- * 2. Even on sequential calls, status is mutated BEFORE inventoryService.restock(), so if restock()\n- *    throws (e.g. invalid SKU), the order is left permanently CANCELLED instead of rolling back!\n+ *\n+ * Cancellation is performed atomically per order: the status check, the restock and the\n+ * status transition happen while holding the order's monitor, so concurrent callers can\n+ * never both observe a non-cancelled order. The status is only mutated after the restock\n+ * succeeds, so a failing restock leaves the order in its previous state.\n  */\n public class OrderCancelService {\n     private final OrderRepository orderRepo;\n@@ -25,15 +25,16 @@ public class OrderCancelService {\n         if (order == null) {\n             throw new IllegalArgumentException(\"Order not found: \" + orderId);\n         }\n-        if (order.getStatus() == Order.Status.CANCELLED) {\n-            return false;\n+        synchronized (order) {\n+            if (order.getStatus() == Order.Status.CANCELLED) {\n+                return false;\n+            }\n+            // Restock first: if this throws, the order status is untouched (no rollback needed).\n+            inventoryService.restock(order.getSku(), order.getQuantity());\n+            order.setStatus(Order.Status.CANCELLED);\n+            order.incrementCancelCount();\n+            orderRepo.save(order);\n+            return true;\n         }\n-        // Simulates small persistence/audit latency between check and status update\n-        Thread.yield();\n-        order.setStatus(Order.Status.CANCELLED);\n-        order.incrementCancelCount();\n-        inventoryService.restock(order.getSku(), order.getQuantity());\n-        orderRepo.save(order);\n-        return true;\n     }\n }\n"
+  },
+  "verification": {
+    "available": true,
+    "verified": true,
+    "verifyCommand": "javac -d out_verify src/com/commerce/model/*.java src/com/commerce/repo/*.java src/com/commerce/service/*.java tests/OrderCancelSequentialTest.java && java -cp out_verify OrderCancelSequentialTest",
+    "regressionCommand": "javac -d out_verify src/com/commerce/model/*.java src/com/commerce/repo/*.java src/com/commerce/service/*.java tests/OrderCancelConcurrencyTest.java && java -cp out_verify OrderCancelConcurrencyTest",
+    "preTestExitCode": 1,
+    "postTestExitCode": 0,
+    "regressionExitCode": 0,
+    "verifierVersion": "1.0",
+    "environment": "python-3.13/Windows",
+    "error": null
+  },
+  "uncoveredRisks": [],
+  "reviewStatus": "ACCEPTED",
+  "reviewedPatchSha256": "a1f8385413241e0b29ed64119bf198d5e3459cc6aa722b500653da77a213f44f",
+  "reviewedBy": "console-operator",
+  "reviewedAt": "2027-01-02T07:53:28.930137Z",
+  "staleReview": false,
+  "reviewHistory": [
+    {
+      "reviewId": "rev_b02c2393d85b",
+      "patchSha256": "a1f8385413241e0b29ed64119bf198d5e3459cc6aa722b500653da77a213f44f",
+      "decision": "ACCEPTED",
+      "reviewerId": "console-operator",
+      "comment": "Verified atomic cancel + rollback + 16-thread concurrency pass.",
+      "unverifiedOverride": false,
+      "createdAt": "2027-01-02T07:53:28.930137Z"
+    }
+  ]
+}
